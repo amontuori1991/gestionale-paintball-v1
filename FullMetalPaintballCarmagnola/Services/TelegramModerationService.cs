@@ -12,6 +12,7 @@ public sealed class TelegramModerationService(TesseramentoDbContext db)
     {
         if(user<=0||string.IsNullOrWhiteSpace(actor)||actor.Length>200)return "invalid";
         await using var tx=await db.Database.BeginTransactionAsync(ct);
+        await db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock(714620023)",ct);
         var conn=(NpgsqlConnection)db.Database.GetDbConnection();
         var tr=(NpgsqlTransaction)tx.GetDbTransaction();
         await using(var cmd=new NpgsqlCommand("SELECT blocked FROM telegram_community.users WHERE telegram_user_id=@u FOR UPDATE",conn,tr))

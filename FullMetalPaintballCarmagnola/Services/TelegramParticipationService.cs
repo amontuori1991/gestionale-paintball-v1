@@ -27,6 +27,9 @@ public sealed class TelegramParticipationService(TesseramentoDbContext db, TimeP
         }
         async Task<int> Exec(string sql,params (string,object)[] args)
         { await using var cmd=Command(sql,args); return await cmd.ExecuteNonQueryAsync(ct); }
+        // Serialize participation and moderation before acquiring any user or match row lock.
+        // This avoids reverse lock ordering when a withdrawal promotes another representative.
+        await Exec("SELECT pg_advisory_xact_lock(714620023)");
         await Exec("INSERT INTO telegram_community.users(telegram_user_id) VALUES (@u) ON CONFLICT DO NOTHING",("u",user));
         await using(var cmd=Command("SELECT blocked FROM telegram_community.users WHERE telegram_user_id=@u FOR UPDATE",("u",user)))
             if((bool)(await cmd.ExecuteScalarAsync(ct))!) return new("blocked");
@@ -63,7 +66,7 @@ public sealed class TelegramParticipationService(TesseramentoDbContext db, TimeP
         // Keep existing active seats on reductions; increases are all-or-nothing and cannot jump the queue.
         var oldActive=previous=="active"?oldQuantity:0;
         bool waitingExists;
-        await using(var cmd=Command("SELECT EXISTS(SELECT 1 FROM telegram_community.participants WHERE match_id=@m AND state='waiting' AND telegram_user_id<>@u)",("m",match),("u",user)))
+        await using(var cmd=Command("SELECT EXISTS(SELECT 1 FROM telegram_community.participants WHERE match_id=@m AND state='waiting' AND telegram_user_id<>@u AND EXISTS(SELECT 1 FROM telegram_community.users u WHERE u.telegram_user_id=participants.telegram_user_id AND NOT u.blocked))",("m",match),("u",user)))
             waitingExists=(bool)(await cmd.ExecuteScalarAsync(ct))!;
         var next=quantity==null?"withdrawn":
             quantity<=oldActive || (!waitingExists && count-oldActive+quantity<=capacity)?"active":"waiting";

@@ -147,6 +147,7 @@ try
     await TelegramBookingLifecycleChecks.Run(options);
     await TelegramBookingFailureChecks.Run(options);
     await TelegramAdminHttpChecks.Run(options);
+    await TelegramModerationConcurrencyChecks.Run(options);
     Console.WriteLine("PASS TG02: schema replay, isolation, weekend/category/deadline, duplicate/quantity/capacity guards, concurrent capacity, withdrawal and notification/update dedupe.");
 }
 finally
