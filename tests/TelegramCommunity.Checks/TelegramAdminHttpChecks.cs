@@ -10,6 +10,7 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -25,25 +26,35 @@ internal static class TelegramAdminHttpChecks
         {
             var role=Request.Headers["X-Test-Role"].ToString();
             if(string.IsNullOrEmpty(role))return Task.FromResult(AuthenticateResult.NoResult());
-            var claims=new[]{new Claim(ClaimTypes.NameIdentifier,"http-test-user"),new Claim(ClaimTypes.Role,role)};
+            var claims=new[]{new Claim(ClaimTypes.NameIdentifier,"http-test-"+role),new Claim(ClaimTypes.Name,"http-test-"+role),new Claim(ClaimTypes.Role,role)};
             var principal=new ClaimsPrincipal(new ClaimsIdentity(claims,Scheme.Name));
             return Task.FromResult(AuthenticateResult.Success(new AuthenticationTicket(principal,Scheme.Name)));
         }
     }
 
-    private sealed class InspectViews:Microsoft.AspNetCore.Mvc.Filters.IResultFilter
+    // Minimal Identity store for rendering the production layout and dashboard.
+    private sealed class RenderUserStore:IUserRoleStore<ApplicationUser>
     {
-        public void OnResultExecuting(Microsoft.AspNetCore.Mvc.Filters.ResultExecutingContext context)
+        public void Dispose(){}
+        public Task<ApplicationUser?> FindByIdAsync(string id,CancellationToken ct)
         {
-            if(context.Result is Microsoft.AspNetCore.Mvc.ViewResult view)
-            {
-                if(view.Model is TelegramAdminPage page)
-                    context.Result=new Microsoft.AspNetCore.Mvc.ContentResult{Content=page.Ready?"ready":"not-ready"};
-                else if(view.Model is IReadOnlyList<TelegramAdminUser> users)
-                    context.Result=new Microsoft.AspNetCore.Mvc.ContentResult{Content="users:"+users.Count};
-            }
+            if(!id.StartsWith("http-test-"))return Task.FromResult<ApplicationUser?>(null);
+            return Task.FromResult<ApplicationUser?>(new ApplicationUser{Id=id,UserName=id,FirstName="Test",IsApproved=true});
         }
-        public void OnResultExecuted(Microsoft.AspNetCore.Mvc.Filters.ResultExecutedContext context){}
+        public Task<ApplicationUser?> FindByNameAsync(string name,CancellationToken ct)=>FindByIdAsync(name,ct);
+        public Task<string> GetUserIdAsync(ApplicationUser user,CancellationToken ct)=>Task.FromResult(user.Id);
+        public Task<string?> GetUserNameAsync(ApplicationUser user,CancellationToken ct)=>Task.FromResult(user.UserName);
+        public Task SetUserNameAsync(ApplicationUser user,string? value,CancellationToken ct)=>throw new NotSupportedException();
+        public Task<string?> GetNormalizedUserNameAsync(ApplicationUser user,CancellationToken ct)=>Task.FromResult(user.NormalizedUserName);
+        public Task SetNormalizedUserNameAsync(ApplicationUser user,string? value,CancellationToken ct)=>throw new NotSupportedException();
+        public Task<IdentityResult> CreateAsync(ApplicationUser user,CancellationToken ct)=>throw new NotSupportedException();
+        public Task<IdentityResult> UpdateAsync(ApplicationUser user,CancellationToken ct)=>throw new NotSupportedException();
+        public Task<IdentityResult> DeleteAsync(ApplicationUser user,CancellationToken ct)=>throw new NotSupportedException();
+        public Task<IList<string>> GetRolesAsync(ApplicationUser user,CancellationToken ct)=>Task.FromResult<IList<string>>(new List<string>{user.Id["http-test-".Length..]});
+        public Task<bool> IsInRoleAsync(ApplicationUser user,string role,CancellationToken ct)=>Task.FromResult(string.Equals(user.Id["http-test-".Length..],role,StringComparison.OrdinalIgnoreCase));
+        public Task AddToRoleAsync(ApplicationUser user,string role,CancellationToken ct)=>throw new NotSupportedException();
+        public Task RemoveFromRoleAsync(ApplicationUser user,string role,CancellationToken ct)=>throw new NotSupportedException();
+        public Task<IList<ApplicationUser>> GetUsersInRoleAsync(string role,CancellationToken ct)=>throw new NotSupportedException();
     }
 
     public static async Task Run(DbContextOptions<TesseramentoDbContext> options)
@@ -52,8 +63,9 @@ internal static class TelegramAdminHttpChecks
         var builder=WebApplication.CreateBuilder(new WebApplicationOptions{EnvironmentName="Development",ApplicationName=typeof(TelegramAdminController).Assembly.GetName().Name});
         builder.WebHost.UseUrls("http://127.0.0.1:0");
         builder.Logging.ClearProviders();
-        // Inspect real view results without depending on the production Identity-backed shared layout.
-        builder.Services.AddControllersWithViews(o=>o.Filters.Add(new InspectViews())).AddApplicationPart(typeof(TelegramAdminController).Assembly);
+        builder.Services.AddControllersWithViews().AddApplicationPart(typeof(TelegramAdminController).Assembly);
+        builder.Services.AddIdentityCore<ApplicationUser>().AddUserStore<RenderUserStore>().AddSignInManager();
+        builder.Services.AddHttpContextAccessor();
         builder.Services.AddAuthentication("test").AddScheme<AuthenticationSchemeOptions,TestAuth>("test",_=>{});
         builder.Services.AddAuthorization();
         builder.Services.AddScoped(_=>new TesseramentoDbContext(options));
@@ -105,16 +117,22 @@ internal static class TelegramAdminHttpChecks
             That(await Request("GET","/TelegramAdmin/Users","Admin")==HttpStatusCode.NotFound,"Disabled user lookup");
             var settings=app.Services.GetRequiredService<IOptions<TelegramWebhookSettings>>().Value;
             settings.Enabled=true;settings.WebhookSecret=new string('x',48);settings.CommunityChatId=-10001;settings.StaffChatId=-10002;
-            async Task<string> ViewBody(string action)
+            async Task<string> ViewBody(string action,string role="Admin",string controller="TelegramAdmin")
             {
-                using var req=new HttpRequestMessage(HttpMethod.Get,"/TelegramAdmin/"+action);
-                req.Headers.Add("X-Test-Role","Admin");
+                using var req=new HttpRequestMessage(HttpMethod.Get,"/"+controller+"/"+action);
+                req.Headers.Add("X-Test-Role",role);
                 using var response=await client.SendAsync(req);
                 response.EnsureSuccessStatusCode();
                 return await response.Content.ReadAsStringAsync();
             }
-            That(await ViewBody("Index")=="ready","Enabled schema: Admin index");
-            That((await ViewBody("Users")).StartsWith("users:"),"Enabled schema: Admin users");
+            var index=await ViewBody("Index");
+            That(index.Contains("Proposte mostrate")&&index.Contains("Notifiche non riuscite")&&index.Contains("bi-telegram")&&index.Contains("table-responsive"),"Enabled Admin index HTML");
+            var users=await ViewBody("Users");
+            That(users.Contains("Moderazione utenti")&&users.Contains("Blocca bot")&&users.Contains("__RequestVerificationToken"),"Users HTML and antiforgery");
+            var adminDashboard=await ViewBody("Index","Admin","Dashboard");
+            That(adminDashboard.Contains("Community Telegram")&&adminDashboard.Contains("bi-telegram")&&adminDashboard.Contains("/TelegramAdmin"),"Admin dashboard Telegram tile");
+            var staffDashboard=await ViewBody("Index","Staff","Dashboard");
+            That(!staffDashboard.Contains("Community Telegram")&&!staffDashboard.Contains("/TelegramAdmin"),"Staff dashboard no Telegram tile");
             foreach(var action in posts)
                 That(await Request("POST","/TelegramAdmin/"+action,"Admin",token)==HttpStatusCode.Redirect,"Enabled Admin POST reaches action: "+action);
             // Rename only the Telegram schema inside the dedicated disposable test database.
@@ -123,7 +141,7 @@ internal static class TelegramAdminHttpChecks
                 await db.Database.ExecuteSqlRawAsync("ALTER SCHEMA telegram_community RENAME TO telegram_community_http_test");
                 try
                 {
-                    That(await ViewBody("Index")=="not-ready","Missing schema: controlled index");
+                    That((await ViewBody("Index")).Contains("Nessuna operazione disponibile."),"Missing schema: controlled index HTML");
                     That(await Request("GET","/TelegramAdmin/Users","Admin")==HttpStatusCode.NotFound,"Missing schema: users denied");
                     foreach(var action in posts)
                         That(await Request("POST","/TelegramAdmin/"+action,"Admin",token)==HttpStatusCode.NotFound,"Missing schema POST denied: "+action);
@@ -133,6 +151,7 @@ internal static class TelegramAdminHttpChecks
                 }
                 finally{await db.Database.ExecuteSqlRawAsync("ALTER SCHEMA telegram_community_http_test RENAME TO telegram_community");}
             }
+            Console.WriteLine("PASS TG11G3: actual Razor HTML, Admin-only dashboard tile and moderation antiforgery.");
             Console.WriteLine("PASS TG11G2: enabled Admin view models and POST routes, missing schema fail-closed without schema creation.");
             Console.WriteLine("PASS TG11G1: real HTTP authorization, denied anonymous/Staff/User GET and POST, Admin antiforgery and disabled feature gates.");
         }
