@@ -74,6 +74,33 @@ internal static class TelegramOutboxChecks
         await AddCommunity("proposal_expired");fake.Results.Enqueue(new("sent",555));
         await service.DrainAsync(settings);
         That(fake.LastEditId==555,"Expiry edits original");
+        const long blockedUser=99881234;
+        await using(var cmd=new NpgsqlCommand("INSERT INTO telegram_community.users(telegram_user_id) VALUES (99881234)",conn))await cmd.ExecuteNonQueryAsync();
+        async Task<Guid> AddPrivate(string kind)
+        {
+            var id=Guid.NewGuid();
+            await using var cmd=new NpgsqlCommand("""
+                INSERT INTO telegram_community.notifications(id,match_id,chat_id,dedupe_key,kind,payload)
+                VALUES (@id,@match,@chat,@key,@kind,'{"text":"test"}'::jsonb)
+                """,conn);
+            cmd.Parameters.AddWithValue("id",id);cmd.Parameters.AddWithValue("match",match);
+            cmd.Parameters.AddWithValue("chat",blockedUser);cmd.Parameters.AddWithValue("key",id.ToString());cmd.Parameters.AddWithValue("kind",kind);
+            await cmd.ExecuteNonQueryAsync();return id;
+        }
+        var ordinary=await AddPrivate("wizard_reply");
+        var essential=await AddPrivate("proposal_cancelled");
+        var moderation=new TelegramModerationService(db);
+        That(await moderation.SetBlockedAsync(blockedUser,true,"test-admin")=="updated","Block notification test");
+        That(await State(ordinary)=="failed"&&await State(essential)=="pending","Block preserves essential notices");
+        var duringBlock=await AddPrivate("wizard_reply");
+        var privacy=await AddPrivate("privacy_reply");
+        fake.Results.Enqueue(new("sent",901));fake.Results.Enqueue(new("sent",902));
+        That(await service.DrainAsync(settings)==2,"Only essential and privacy delivered");
+        That(await State(essential)=="sent"&&await State(privacy)=="sent"&&await State(duringBlock)=="failed","Essential notices delivered during block");
+        var beforeUnblock=await AddPrivate("wizard_reply");
+        That(await moderation.SetBlockedAsync(blockedUser,false,"test-admin")=="updated","Unblock");
+        That(await State(beforeUnblock)=="failed","No stale replies after unblock");
+        Console.WriteLine("PASS TG11H1: essential notices and privacy survive blocking; ordinary stale replies discarded.");
         Console.WriteLine("PASS TG11C: global cooldown blocks all pending sends and survives a new drain.");
         Console.WriteLine("PASS TG11B: first community publication and subsequent edits reuse message ID.");
         Console.WriteLine("PASS TG07B: delivery gate, send, replay, rate-limit retry, ambiguous outcome and expired lease.");

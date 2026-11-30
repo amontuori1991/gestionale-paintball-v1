@@ -115,11 +115,17 @@ public sealed class TelegramOutboxService(TesseramentoDbContext db,ITelegramDeli
                     UPDATE telegram_community.notifications SET state='failed',lease_until=NULL
                     WHERE state='sending' AND lease_until<={now}
                     """,ct);
+                // Permanently discard ordinary replies queued during a block, rather than delivering them on unblock.
+                await db.Database.ExecuteSqlRawAsync("""
+                    UPDATE telegram_community.notifications n SET state='failed',payload=jsonb_build_object(),lease_until=NULL
+                    WHERE n.state='pending' AND n.chat_id>0 AND n.kind NOT IN ('privacy_reply','proposal_confirmed','booking_review_required','booking_cancelled','proposal_cancelled','proposal_expired')
+                    AND EXISTS(SELECT 1 FROM telegram_community.users u WHERE u.telegram_user_id=n.chat_id AND u.blocked)
+                    """,ct);
                 await using(var cmd=new NpgsqlCommand("""
                     SELECT id,match_id,chat_id,kind,payload::text,attempts
                     FROM telegram_community.notifications
                     WHERE state='pending' AND next_attempt_at<=@now
-                    AND (chat_id<0 OR kind='privacy_reply' OR NOT EXISTS(SELECT 1 FROM telegram_community.users u WHERE u.telegram_user_id=notifications.chat_id AND u.blocked))
+                    AND (chat_id<0 OR kind IN ('privacy_reply','proposal_confirmed','booking_review_required','booking_cancelled','proposal_cancelled','proposal_expired') OR NOT EXISTS(SELECT 1 FROM telegram_community.users u WHERE u.telegram_user_id=notifications.chat_id AND u.blocked))
                     AND (match_id IS NULL OR chat_id<>@community OR NOT EXISTS(
                         SELECT 1 FROM telegram_community.notifications prior
                         WHERE prior.match_id=notifications.match_id AND prior.chat_id=notifications.chat_id
@@ -187,8 +193,10 @@ public sealed class TelegramOutboxService(TesseramentoDbContext db,ITelegramDeli
                             if(chat==settings.CommunityChatId)title="Community Full Metal Paintball — proposta";
                             if(status=="review")title="Prenotazione modificata: verifica dello staff necessaria";
                             if(status=="cancelled")title="Proposta Community annullata";
+                            if(status=="completed")title="Proposta conclusa (orario previsto terminato)";
+                            if(status=="expired")title="Proposta scaduta";
                             text=$"{title}\n{r.GetString(0)} — {r.GetString(1)}\n{when:dd/MM/yyyy HH:mm} — {r.GetInt32(3)} min\n{r.GetDecimal(4):0.00} € a persona\nGiocatori: {r.GetInt32(5)}/{r.GetInt32(6)}\n{label}";
-                            if(status=="review")text="La prenotazione collegata è cambiata. Non considerare confermati orario e condizioni precedenti. Contatta lo staff.";
+                            if(status=="review")text+="\\nData e condizioni riportate sopra sono quelle originali, non confermate. Contatta lo staff.";
                             if(status is "forming" or "pending_staff")
                             {
                                 text+="\nNon è una prenotazione confermata.";
