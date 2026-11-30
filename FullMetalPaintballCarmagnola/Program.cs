@@ -71,7 +71,26 @@ builder.Services.AddScoped<TelegramBookingSyncService>();
 builder.Services.AddScoped<TelegramModerationService>();
 builder.Services.AddScoped<TelegramCancellationService>();
 builder.Services.AddScoped<TelegramPrivacyService>();
-builder.Services.AddScoped<TelegramOutboxService>();
+builder.Services.AddScoped<TelegramOutboxService>(sp =>
+{
+    // Neon transaction pooling cannot preserve session advisory locks.
+    // Keep the existing application connection unchanged.
+    var direct = builder.Configuration.GetConnectionString("TelegramDirect")
+        ?? throw new InvalidOperationException("Telegram direct connection not configured.");
+    var primary = new Npgsql.NpgsqlConnectionStringBuilder(connectionString);
+    var target = new Npgsql.NpgsqlConnectionStringBuilder(direct);
+    var expectedHost = primary.Host!.Replace("-pooler.", ".", StringComparison.OrdinalIgnoreCase);
+    if (!string.Equals(target.Host, expectedHost, StringComparison.OrdinalIgnoreCase)
+        || target.Host!.Contains("-pooler.", StringComparison.OrdinalIgnoreCase)
+        || !string.Equals(target.Database, primary.Database, StringComparison.Ordinal)
+        || target.Port != primary.Port)
+        throw new InvalidOperationException("Telegram direct connection target mismatch.");
+    target.Pooling = false;
+    var db = new TesseramentoDbContext(new DbContextOptionsBuilder<TesseramentoDbContext>()
+        .UseNpgsql(target.ConnectionString).Options);
+    return new TelegramOutboxService(db, sp.GetRequiredService<ITelegramDelivery>(),
+        sp.GetRequiredService<TimeProvider>(), ownsContext: true);
+});
 builder.Services.AddHttpClient<ITelegramDelivery,TelegramDelivery>(client =>
 {
     client.Timeout=TimeSpan.FromSeconds(8);

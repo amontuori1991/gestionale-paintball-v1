@@ -60,8 +60,10 @@ public sealed class TelegramDelivery(HttpClient http):ITelegramDelivery
         {if(ct.IsCancellationRequested)throw;return new("uncertain");}
     }
 }
-public sealed class TelegramOutboxService(TesseramentoDbContext db,ITelegramDelivery delivery,TimeProvider clock)
+public sealed class TelegramOutboxService(TesseramentoDbContext db,ITelegramDelivery delivery,TimeProvider clock,bool ownsContext=false):IDisposable,IAsyncDisposable
 {
+    public void Dispose(){if(ownsContext)db.Dispose();}
+    public async ValueTask DisposeAsync(){if(ownsContext)await db.DisposeAsync();}
     public async Task<int> DrainAsync(TelegramWebhookSettings settings,int limit=10,CancellationToken ct=default)
     {
         if(!settings.CanDeliver)return 0;
