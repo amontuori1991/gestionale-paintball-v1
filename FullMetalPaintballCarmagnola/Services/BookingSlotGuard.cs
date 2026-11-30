@@ -36,4 +36,15 @@ public static class BookingSlotGuard
         var conflict=existing.FirstOrDefault(p=>Overlaps(day,start,hours,p,excludeId));
         return conflict==null?null:$"Campo già occupato il {conflict.Data:dd/MM/yyyy} alle {conflict.OraInizio:hh\\:mm}. È richiesto un margine di 30 minuti tra le partite.";
     }
+
+    // For Telegram linking only: keep legacy manual closure semantics untouched.
+    public static async Task<bool> IsClosedAsync(TesseramentoDbContext db,DateTime date,TimeSpan start,double hours,CancellationToken ct=default)
+    {
+        if(!IsValid(start,hours))return true;
+        var day=DateTime.SpecifyKind(date.Date,DateTimeKind.Utc);
+        var end=start.Add(TimeSpan.FromHours(hours));
+        var closures=await db.CampoChiusure.AsNoTracking().Where(c=>c.DataInizio<=day&&c.DataFine>=day).ToListAsync(ct);
+        return closures.Any(c=>!c.OraInizio.HasValue||!c.OraFine.HasValue||
+            (start<c.OraFine.Value&&end>c.OraInizio.Value));
+    }
 }

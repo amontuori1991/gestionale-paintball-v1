@@ -21,6 +21,7 @@ public sealed class TelegramBookingSyncService(TesseramentoDbContext db,TimeProv
         var now=clock.GetUtcNow();
         await using var tx=await db.Database.BeginTransactionAsync(ct);
         await BookingSlotGuard.LockAsync(db,ct);
+        await db.Database.ExecuteSqlRawAsync("LOCK TABLE \"CampoChiusure\" IN SHARE MODE",ct);
         var conn=(NpgsqlConnection)db.Database.GetDbConnection();
         var tr=(NpgsqlTransaction)tx.GetDbTransaction();
         // Keep the original match and booking ID for audit. Review is a separate flag,
@@ -41,6 +42,7 @@ public sealed class TelegramBookingSyncService(TesseramentoDbContext db,TimeProv
         {
             var booking=await db.Partite.AsNoTracking().SingleOrDefaultAsync(p=>p.Id==row.Booking,ct);
             var next=NextState(booking,row.Category,row.Code,row.Listino,row.Count,row.Duration,row.Start,now);
+            if(next==null && await BookingSlotGuard.IsClosedAsync(db,booking!.Data,booking.OraInizio,booking.Durata,ct))next="review";
             await db.Database.ExecuteSqlInterpolatedAsync($"UPDATE telegram_community.matches SET booking_checked_at={now} WHERE id={row.Id}",ct);
             if(next==null || (row.Review && next!="cancelled"))continue;
             if(next=="review")
@@ -84,6 +86,7 @@ public sealed class TelegramBookingSyncService(TesseramentoDbContext db,TimeProv
         var now=clock.GetUtcNow();
         await using var tx=await db.Database.BeginTransactionAsync(ct);
         await BookingSlotGuard.LockAsync(db,ct);
+        await db.Database.ExecuteSqlRawAsync("LOCK TABLE \"CampoChiusure\" IN SHARE MODE",ct);
         var conn=(NpgsqlConnection)db.Database.GetDbConnection();
         var tr=(NpgsqlTransaction)tx.GetDbTransaction();
         int booking,count,duration;string category,code;short listino;DateTimeOffset start;
@@ -99,7 +102,7 @@ public sealed class TelegramBookingSyncService(TesseramentoDbContext db,TimeProv
         }
         var p=await db.Partite.AsNoTracking().SingleOrDefaultAsync(x=>x.Id==booking,ct);
         if(start<=now||NextState(p,category,code,listino,count,duration,start,now)!=null)return "original_not_restored";
-        if(await BookingSlotGuard.CheckAsync(db,p!.Data,p.OraInizio,p.Durata,booking,ct)!=null)return "booking_conflict";
+        if(await BookingSlotGuard.CheckAsync(db,p!.Data,p.OraInizio,p.Durata,booking,ct)!=null||await BookingSlotGuard.IsClosedAsync(db,p.Data,p.OraInizio,p.Durata,ct))return "booking_conflict";
         await db.Database.ExecuteSqlInterpolatedAsync($"UPDATE telegram_community.matches SET booking_review_required=false,updated_at={now},booking_checked_at={now} WHERE id={match}",ct);
         await db.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO telegram_community.audit_log(match_id,event_type,staff_actor) VALUES ({match},'staff_restored_booking',{actor})",ct);
         var recipients=new List<long>{communityChat,staffChat};

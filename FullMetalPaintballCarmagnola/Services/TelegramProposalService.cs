@@ -21,9 +21,9 @@ public sealed class TelegramProposalService(TesseramentoDbContext db,
     // Commands are structured server-side inputs, never raw SQL or user-supplied prices.
     // Future private-chat ingress must verify membership and bind userId to Telegram's authenticated sender.
     public async Task<TelegramProposalResult> ApplyAsync(long userId, Guid? revision, string action,
-        string? value, long communityChatId, CancellationToken ct = default, bool useExistingTransaction = false)
+        string? value, long communityChatId, CancellationToken ct = default, bool useExistingTransaction = false, long? staffChatId = null)
     {
-        if (userId <= 0 || communityChatId >= 0) return new("invalid");
+        if (userId <= 0 || communityChatId >= 0 || (staffChatId.HasValue && (staffChatId.Value >= 0 || staffChatId.Value == communityChatId))) return new("invalid");
         await using var owned = useExistingTransaction ? null : await db.Database.BeginTransactionAsync(ct);
         var tx = owned ?? db.Database.CurrentTransaction ?? throw new InvalidOperationException("Missing transaction");
         async Task Commit() { if (owned != null) await owned.CommitAsync(ct); }
@@ -187,6 +187,14 @@ public sealed class TelegramProposalService(TesseramentoDbContext db,
                         """,("nid",Guid.NewGuid(),NpgsqlDbType.Uuid),("id",id,NpgsqlDbType.Uuid),
                         ("chat",communityChatId,NpgsqlDbType.Bigint),("key",$"proposal-created:{id}",NpgsqlDbType.Text),
                         ("payload",payload,NpgsqlDbType.Jsonb));
+                    if(status=="pending_staff" && staffChatId.HasValue)
+                        await Execute("""
+                            INSERT INTO telegram_community.notifications(id,match_id,chat_id,dedupe_key,kind,payload)
+                            VALUES (@nid,@id,@chat,@key,'threshold_changed',@payload)
+                            ON CONFLICT(dedupe_key) DO NOTHING
+                            """,("nid",Guid.NewGuid(),NpgsqlDbType.Uuid),("id",id,NpgsqlDbType.Uuid),
+                            ("chat",staffChatId.Value,NpgsqlDbType.Bigint),("key",$"initial-threshold:{id}",NpgsqlDbType.Text),
+                            ("payload",payload,NpgsqlDbType.Jsonb));
                     d=d with {Step="published",PublishedMatchId=id}; break;
                 }
                 default: return new("invalid_step",d);

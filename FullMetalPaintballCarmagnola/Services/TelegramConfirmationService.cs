@@ -44,6 +44,7 @@ public sealed class TelegramConfirmationService(TesseramentoDbContext db,TimePro
             communityChat>=0||staffChat>=0||communityChat==staffChat)return new("invalid");
         await using var tx=await db.Database.BeginTransactionAsync(ct);
         await BookingSlotGuard.LockAsync(db,ct);
+        await db.Database.ExecuteSqlRawAsync("LOCK TABLE \"CampoChiusure\" IN SHARE MODE",ct);
         var conn=(NpgsqlConnection)db.Database.GetDbConnection();
         var tr=(NpgsqlTransaction)tx.GetDbTransaction();
         string category,code,status;short listino;int count,duration;DateTimeOffset start;int? booking;decimal price;
@@ -74,7 +75,7 @@ public sealed class TelegramConfirmationService(TesseramentoDbContext db,TimePro
             if((bool)(await cmd.ExecuteScalarAsync(ct))!)return new("booking_already_linked");
         }
         var slotError=await BookingSlotGuard.CheckAsync(db,existing.Data,existing.OraInizio,existing.Durata,bookingId,ct);
-        if(slotError!=null)return new("booking_conflict");
+        if(slotError!=null||await BookingSlotGuard.IsClosedAsync(db,existing.Data,existing.OraInizio,existing.Durata,ct))return new("booking_conflict");
         await db.Database.ExecuteSqlInterpolatedAsync($"""
             UPDATE telegram_community.matches SET status='confirmed',booking_id={bookingId},updated_at=now() WHERE id={match}
             """,ct);

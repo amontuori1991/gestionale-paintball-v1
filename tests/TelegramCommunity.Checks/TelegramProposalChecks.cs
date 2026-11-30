@@ -28,7 +28,7 @@ internal static class TelegramProposalChecks
         }
         async Task<TelegramProposalDraft> Step(long u,TelegramProposalDraft? draft,string action,string? value=null,string code="ok")
         {
-            var result=await service.ApplyAsync(u,draft?.Revision,action,value,chat);
+            var result=await service.ApplyAsync(u,draft?.Revision,action,value,chat,staffChatId:-10002);
             That(result.Code==code,$"{action}: expected {code}, got {result.Code}");
             return result.Draft!;
         }
@@ -64,6 +64,8 @@ internal static class TelegramProposalChecks
         var ready=await Prepare(302,8);
         await Step(302,ready,"publish",code:"published");
         That(await Count("SELECT count(*) FROM telegram_community.matches WHERE organizer_id=302 AND status='pending_staff' AND active_count=8")==1,"Threshold");
+        await Step(302,ready,"publish",code:"published");
+        That(await Count("SELECT count(*) FROM telegram_community.notifications n JOIN telegram_community.matches m ON m.id=n.match_id WHERE m.organizer_id=302 AND n.kind=\'threshold_changed\' AND n.chat_id=-10002")==1,"Initial threshold staff notice once");
         var change=await Prepare(303,4);
         var catalog=await pricing.GetReadOnlyCatalogAsync();
         catalog.GetEntry(PricingEntryCodes.AdultStandard90Minutes)!.Listino2Price+=1;

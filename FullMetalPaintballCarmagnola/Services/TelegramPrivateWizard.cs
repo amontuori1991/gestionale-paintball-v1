@@ -124,7 +124,7 @@ public sealed class TelegramPrivateWizard(TesseramentoDbContext db, TelegramProp
         else
         {
             var action=input.Action=="page"?"resume":input.Action;
-            var result=await proposals.ApplyAsync(input.UserId,input.Revision,action,input.Value,settings.CommunityChatId,ct,true);
+            var result=await proposals.ApplyAsync(input.UserId,input.Revision,action,input.Value,settings.CommunityChatId,ct,true,settings.StaffChatId);
             var d=result.Draft;
             message=result.Code switch
             {
