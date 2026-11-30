@@ -26,6 +26,10 @@ public sealed class TelegramModerationService(TesseramentoDbContext db)
         await db.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO telegram_community.audit_log(actor_telegram_id,event_type,staff_actor) VALUES ({user},{kind},{actor})",ct);
         if(blocked)
         {
+            await db.Database.ExecuteSqlInterpolatedAsync($"""
+                UPDATE telegram_community.notifications SET state='failed',payload=jsonb_build_object(),lease_until=NULL
+                WHERE chat_id={user} AND state='pending' AND kind<>'privacy_reply'
+                """,ct);
             // Invalidate only unfinished drafts, not published proposals or actual bookings.
             await db.Database.ExecuteSqlInterpolatedAsync($"""
                 UPDATE telegram_community.proposal_drafts SET step='cancelled',revision={Guid.NewGuid()},updated_at=now()

@@ -75,6 +75,7 @@ public sealed class TelegramOutboxService(TesseramentoDbContext db,ITelegramDeli
                     SELECT id,match_id,chat_id,kind,payload::text,attempts
                     FROM telegram_community.notifications
                     WHERE state='pending' AND next_attempt_at<=@now
+                    AND (chat_id<0 OR kind='privacy_reply' OR NOT EXISTS(SELECT 1 FROM telegram_community.users u WHERE u.telegram_user_id=notifications.chat_id AND u.blocked))
                     ORDER BY created_at,id LIMIT 1 FOR UPDATE SKIP LOCKED
                     """,conn,tr))
                 {
@@ -103,7 +104,7 @@ public sealed class TelegramOutboxService(TesseramentoDbContext db,ITelegramDeli
                 using var json=JsonDocument.Parse(payload);
                 var p=json.RootElement;
                 if(chat<0&&chat!=settings.CommunityChatId&&chat!=settings.StaffChatId)result=new("failed");
-                else if(kind=="wizard_reply"&&chat>0)
+                else if((kind=="wizard_reply"||kind=="privacy_reply")&&chat>0)
                 {
                     var text=p.GetProperty("text").GetString()!;
                     JsonElement? markup=p.TryGetProperty("reply_markup",out var m)?m:null;
@@ -189,6 +190,7 @@ public sealed class TelegramCommunityWorker(IServiceScopeFactory scopes,IOptions
                     await scope.ServiceProvider.GetRequiredService<TelegramExpiryService>().ExpireAsync(settings.CommunityChatId,settings.StaffChatId,25,stoppingToken);
                     await scope.ServiceProvider.GetRequiredService<TelegramBookingSyncService>().ReconcileAsync(settings.CommunityChatId,settings.StaffChatId,25,stoppingToken);
                     await scope.ServiceProvider.GetRequiredService<TelegramOutboxService>().DrainAsync(settings,10,stoppingToken);
+                    await scope.ServiceProvider.GetRequiredService<TelegramPrivacyService>().PruneAsync(stoppingToken);
                 }
                 catch(OperationCanceledException) when(stoppingToken.IsCancellationRequested){break;}
                 catch(Exception){logger.LogWarning("Telegram worker cycle failed; inspect database and configuration.");}

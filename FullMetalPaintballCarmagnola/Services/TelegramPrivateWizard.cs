@@ -79,8 +79,8 @@ public sealed class TelegramPrivateWizard(TesseramentoDbContext db, TelegramProp
             !P(message,"chat",out var chat)||S(chat,"type")!="private"||!L(chat,"id",out var chatId)||chatId!=user) return false;
         if(!isCallback)
         {
-            if(raw is not ("/start" or "/crea" or "/start@FullMetalPaintballBot" or "/partite" or "/miepartite" or "/start partite")) return false;
-            input=new(update,user,null,raw is "/partite" or "/start partite"?"browse":raw=="/miepartite"?"mine":"start",null,null); return true;
+            if(raw is not ("/start" or "/crea" or "/start@FullMetalPaintballBot" or "/partite" or "/miepartite" or "/start partite" or "/privacy")) return false;
+            input=new(update,user,null,raw is "/partite" or "/start partite"?"browse":raw=="/miepartite"?"mine":raw=="/privacy"?"privacy":"start",null,null); return true;
         }
         if(raw==null||Encoding.UTF8.GetByteCount(raw)>64) return false;
         var parts=raw.Split(':',4);
@@ -105,7 +105,7 @@ public sealed class TelegramPrivateWizard(TesseramentoDbContext db, TelegramProp
     {
         if(!settings.IsReady) return TelegramIngressResult.Ignored;
         // External membership check before holding DB locks; failures return non-success for Telegram retry.
-        var member=await membership.IsMemberAsync(input.UserId,settings,ct);
+        var member=input.Action=="privacy" || await membership.IsMemberAsync(input.UserId,settings,ct);
         await using var tx=await db.Database.BeginTransactionAsync(ct);
         var inserted=await db.Database.ExecuteSqlInterpolatedAsync($"""
             INSERT INTO telegram_community.processed_updates(update_id) VALUES ({input.UpdateId})
@@ -115,7 +115,8 @@ public sealed class TelegramPrivateWizard(TesseramentoDbContext db, TelegramProp
 
         string message;
         List<TelegramWizardButton[]> rows=[];
-        if(!member) message="Per creare una partita devi essere membro della Community Full Metal Paintball.";
+        if(input.Action=="privacy") message=TelegramPrivacyService.Notice;
+        else if(!member) message="Per creare una partita devi essere membro della Community Full Metal Paintball.";
         else if(input.Action is "browse" or "mine" || input.Action.StartsWith("join_",StringComparison.Ordinal))
         {
             (message,rows)=await RenderParticipationAsync(input,settings,ct);
@@ -142,12 +143,13 @@ public sealed class TelegramPrivateWizard(TesseramentoDbContext db, TelegramProp
                 rows=screen.Rows;
             }
             if(string.IsNullOrEmpty(message)) message="Invia /start per creare o riprendere una proposta.";
+            if(input.Action=="start")message+="\n\nInformazioni sul trattamento dei dati: /privacy.";
             if(result.Code!="blocked") { rows.Add([new("Partite disponibili","j:"+Guid.Empty.ToString("N")+":b:0")]); rows.Add([new("Le mie partite","j:"+Guid.Empty.ToString("N")+":m:0")]); }
         }
         var payload=JsonSerializer.Serialize(new{ text=message, reply_markup=new{inline_keyboard=rows}, callback_query_id=input.CallbackId });
         await db.Database.ExecuteSqlInterpolatedAsync($"""
             INSERT INTO telegram_community.notifications(id,chat_id,dedupe_key,kind,payload)
-            VALUES ({Guid.NewGuid()},{input.UserId},{"wizard:"+input.UpdateId},'wizard_reply',CAST({payload} AS jsonb))
+            VALUES ({Guid.NewGuid()},{input.UserId},{"wizard:"+input.UpdateId},{(input.Action=="privacy"?"privacy_reply":"wizard_reply")},CAST({payload} AS jsonb))
             ON CONFLICT (dedupe_key) DO NOTHING
             """,ct);
         await tx.CommitAsync(ct);
