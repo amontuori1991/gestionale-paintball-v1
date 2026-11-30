@@ -1,5 +1,6 @@
 using Full_Metal_Paintball_Carmagnola.Models;
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 
 namespace Full_Metal_Paintball_Carmagnola.Services;
 
