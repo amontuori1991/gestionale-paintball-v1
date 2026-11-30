@@ -13,30 +13,8 @@ namespace Full_Metal_Paintball_Carmagnola.Controllers;
 public sealed class TelegramAdminController(TesseramentoDbContext db,TelegramConfirmationService confirmation,
     IOptions<TelegramWebhookSettings> options,TelegramBookingSyncService sync,TelegramModerationService moderation,TelegramCancellationService cancellation):Controller
 {
-    // Read-only gate. Never initialize schema as a side effect of an HTTP request.
     private async Task<bool> SchemaAvailableAsync(CancellationToken ct)
-    {
-        if(!options.Value.IsReady)return false;
-        await db.Database.OpenConnectionAsync(ct);
-        try
-        {
-            var conn=(NpgsqlConnection)db.Database.GetDbConnection();
-            await using var check=new NpgsqlCommand("""
-                SELECT to_regclass('telegram_community.users') IS NOT NULL
-                   AND to_regclass('telegram_community.matches') IS NOT NULL
-                   AND to_regclass('telegram_community.participants') IS NOT NULL
-                   AND to_regclass('telegram_community.notifications') IS NOT NULL
-                   AND to_regclass('telegram_community.audit_log') IS NOT NULL
-                   AND to_regclass('telegram_community.proposal_drafts') IS NOT NULL
-                   AND to_regclass('telegram_community.processed_updates') IS NOT NULL
-                   AND to_regclass('telegram_community.delivery_control') IS NOT NULL
-                   AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='telegram_community' AND table_name='matches' AND column_name='booking_review_required')
-                   AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='telegram_community' AND table_name='audit_log' AND column_name='staff_actor')
-                """,conn);
-            return (bool)(await check.ExecuteScalarAsync(ct))!;
-        }
-        finally{await db.Database.CloseConnectionAsync();}
-    }
+        => options.Value.IsReady && await TelegramCommunitySchema.IsAvailableAsync(db,ct);
 
     [HttpGet]
     public async Task<IActionResult> Index(CancellationToken ct)

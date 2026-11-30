@@ -27,6 +27,8 @@ public sealed class TelegramWebhookController(
         {
             using var json = await JsonDocument.ParseAsync(Request.Body,
                 new JsonDocumentOptions { MaxDepth = 32 }, cancellationToken);
+            // A temporary 503 preserves Telegram retry semantics; never acknowledge an unprocessed update.
+            if(!await ingress.SchemaAvailableAsync(cancellationToken))return StatusCode(503);
             await ingress.RecordAsync(json.RootElement, settings, cancellationToken);
             return Ok();
         }

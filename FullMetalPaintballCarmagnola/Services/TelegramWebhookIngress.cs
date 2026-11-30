@@ -34,6 +34,8 @@ public enum TelegramIngressResult { Ignored, Recorded, Duplicate }
 
 public sealed class TelegramWebhookIngress(TesseramentoDbContext db, TelegramPrivateWizard? wizard = null)
 {
+    public Task<bool> SchemaAvailableAsync(CancellationToken ct=default) => TelegramCommunitySchema.IsAvailableAsync(db,ct);
+
     // TG03 deliberately recognizes only /start in the two configured groups.
     // No raw messages or personal profile fields are persisted.
     public static bool TryReadStart(JsonElement root, TelegramWebhookSettings settings, out long updateId)

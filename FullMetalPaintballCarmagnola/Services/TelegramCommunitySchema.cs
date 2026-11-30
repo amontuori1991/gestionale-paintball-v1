@@ -13,6 +13,32 @@ public static class TelegramCommunitySchema
         await tx.CommitAsync(cancellationToken);
     }
 
+    // Read-only gate. Never initialize schema as a side effect of an HTTP request.
+    public static async Task<bool> IsAvailableAsync(TesseramentoDbContext db,CancellationToken ct=default)
+    {
+        await db.Database.OpenConnectionAsync(ct);
+        try
+        {
+            var conn=(NpgsqlConnection)db.Database.GetDbConnection();
+            await using var check=new Npgsql.NpgsqlCommand("""
+                SELECT to_regclass('telegram_community.users') IS NOT NULL
+                   AND to_regclass('telegram_community.matches') IS NOT NULL
+                   AND to_regclass('telegram_community.participants') IS NOT NULL
+                   AND to_regclass('telegram_community.notifications') IS NOT NULL
+                   AND to_regclass('telegram_community.audit_log') IS NOT NULL
+                   AND to_regclass('telegram_community.proposal_drafts') IS NOT NULL
+                   AND to_regclass('telegram_community.processed_updates') IS NOT NULL
+                   AND to_regclass('telegram_community.delivery_control') IS NOT NULL
+                   AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='telegram_community' AND table_name='matches' AND column_name='booking_review_required')
+                   AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='telegram_community' AND table_name='audit_log' AND column_name='staff_actor')
+                   AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='telegram_community' AND table_name='participants' AND column_name='revision')
+                   AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='telegram_community' AND table_name='matches' AND column_name='booking_checked_at')
+                """,conn);
+            return (bool)(await check.ExecuteScalarAsync(ct))!;
+        }
+        finally{await db.Database.CloseConnectionAsync();}
+    }
+
     private const string Sql = """
         SELECT pg_advisory_xact_lock(714620021);
         CREATE SCHEMA IF NOT EXISTS telegram_community;

@@ -52,6 +52,24 @@ internal static class TelegramIngressChecks
         That(Convert.ToInt64(await cmd.ExecuteScalarAsync()) == 2,"Only allowed commands recorded once");
         settings.StaffChatId = settings.CommunityChatId;
         That(await Call(Body(206,-10001),secret) == 404,"Invalid configuration");
+        settings.StaffChatId=-10002;
+        That(await TelegramCommunitySchema.IsAvailableAsync(db),"Schema available");
+        await using(var rename=new NpgsqlCommand("ALTER SCHEMA telegram_community RENAME TO telegram_community_ingress_test",conn))await rename.ExecuteNonQueryAsync();
+        try
+        {
+            That(!await TelegramCommunitySchema.IsAvailableAsync(db),"Missing schema detected");
+            That(await Call(Body(207,-10001),secret)==503,"Missing schema returns retryable 503");
+            That(await Call(Body(207,-10001),null)==401,"Missing schema still authenticates first");
+            await using var absent=new NpgsqlCommand("SELECT to_regnamespace('telegram_community') IS NULL",conn);
+            That((bool)(await absent.ExecuteScalarAsync())!,"No automatic schema creation");
+        }
+        finally
+        {
+            await using var restore=new NpgsqlCommand("ALTER SCHEMA telegram_community_ingress_test RENAME TO telegram_community",conn);
+            await restore.ExecuteNonQueryAsync();
+        }
+        That(await Call(Body(207,-10001),secret)==200,"Retry after schema restored");
+        Console.WriteLine("PASS TG11H2: shared schema gate, retryable webhook response and no implicit initialization.");
         Console.WriteLine("PASS TG03: disabled, configuration, secret, malformed body, allowlist, minimal data and retry.");
     }
 }

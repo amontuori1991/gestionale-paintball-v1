@@ -258,6 +258,12 @@ public sealed class TelegramCommunityWorker(IServiceScopeFactory scopes,IOptions
                 try
                 {
                     using var scope=scopes.CreateScope();
+                    var db=scope.ServiceProvider.GetRequiredService<TesseramentoDbContext>();
+                    if(!await TelegramCommunitySchema.IsAvailableAsync(db,stoppingToken))
+                    {
+                        await Task.Delay(TimeSpan.FromSeconds(15),stoppingToken);
+                        continue;
+                    }
                     await scope.ServiceProvider.GetRequiredService<TelegramExpiryService>().ExpireAsync(settings.CommunityChatId,settings.StaffChatId,25,stoppingToken);
                     await scope.ServiceProvider.GetRequiredService<TelegramBookingSyncService>().ReconcileAsync(settings.CommunityChatId,settings.StaffChatId,25,stoppingToken);
                     await scope.ServiceProvider.GetRequiredService<TelegramOutboxService>().DrainAsync(settings,10,stoppingToken);
