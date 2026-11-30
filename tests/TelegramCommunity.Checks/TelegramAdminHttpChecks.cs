@@ -31,13 +31,29 @@ internal static class TelegramAdminHttpChecks
         }
     }
 
+    private sealed class InspectViews:Microsoft.AspNetCore.Mvc.Filters.IResultFilter
+    {
+        public void OnResultExecuting(Microsoft.AspNetCore.Mvc.Filters.ResultExecutingContext context)
+        {
+            if(context.Result is Microsoft.AspNetCore.Mvc.ViewResult view)
+            {
+                if(view.Model is TelegramAdminPage page)
+                    context.Result=new Microsoft.AspNetCore.Mvc.ContentResult{Content=page.Ready?"ready":"not-ready"};
+                else if(view.Model is IReadOnlyList<TelegramAdminUser> users)
+                    context.Result=new Microsoft.AspNetCore.Mvc.ContentResult{Content="users:"+users.Count};
+            }
+        }
+        public void OnResultExecuted(Microsoft.AspNetCore.Mvc.Filters.ResultExecutedContext context){}
+    }
+
     public static async Task Run(DbContextOptions<TesseramentoDbContext> options)
     {
         void That(bool value,string label){if(!value)throw new Exception(label);}
         var builder=WebApplication.CreateBuilder(new WebApplicationOptions{EnvironmentName="Development",ApplicationName=typeof(TelegramAdminController).Assembly.GetName().Name});
         builder.WebHost.UseUrls("http://127.0.0.1:0");
         builder.Logging.ClearProviders();
-        builder.Services.AddControllersWithViews().AddApplicationPart(typeof(TelegramAdminController).Assembly);
+        // Inspect real view results without depending on the production Identity-backed shared layout.
+        builder.Services.AddControllersWithViews(o=>o.Filters.Add(new InspectViews())).AddApplicationPart(typeof(TelegramAdminController).Assembly);
         builder.Services.AddAuthentication("test").AddScheme<AuthenticationSchemeOptions,TestAuth>("test",_=>{});
         builder.Services.AddAuthorization();
         builder.Services.AddScoped(_=>new TesseramentoDbContext(options));
@@ -87,6 +103,37 @@ internal static class TelegramAdminHttpChecks
             foreach(var action in posts)
                 That(await Request("POST","/TelegramAdmin/"+action,"Admin",token)==HttpStatusCode.NotFound,"Disabled feature POST: "+action);
             That(await Request("GET","/TelegramAdmin/Users","Admin")==HttpStatusCode.NotFound,"Disabled user lookup");
+            var settings=app.Services.GetRequiredService<IOptions<TelegramWebhookSettings>>().Value;
+            settings.Enabled=true;settings.WebhookSecret=new string('x',48);settings.CommunityChatId=-10001;settings.StaffChatId=-10002;
+            async Task<string> ViewBody(string action)
+            {
+                using var req=new HttpRequestMessage(HttpMethod.Get,"/TelegramAdmin/"+action);
+                req.Headers.Add("X-Test-Role","Admin");
+                using var response=await client.SendAsync(req);
+                response.EnsureSuccessStatusCode();
+                return await response.Content.ReadAsStringAsync();
+            }
+            That(await ViewBody("Index")=="ready","Enabled schema: Admin index");
+            That((await ViewBody("Users")).StartsWith("users:"),"Enabled schema: Admin users");
+            foreach(var action in posts)
+                That(await Request("POST","/TelegramAdmin/"+action,"Admin",token)==HttpStatusCode.Redirect,"Enabled Admin POST reaches action: "+action);
+            // Rename only the Telegram schema inside the dedicated disposable test database.
+            await using(var db=new TesseramentoDbContext(options))
+            {
+                await db.Database.ExecuteSqlRawAsync("ALTER SCHEMA telegram_community RENAME TO telegram_community_http_test");
+                try
+                {
+                    That(await ViewBody("Index")=="not-ready","Missing schema: controlled index");
+                    That(await Request("GET","/TelegramAdmin/Users","Admin")==HttpStatusCode.NotFound,"Missing schema: users denied");
+                    foreach(var action in posts)
+                        That(await Request("POST","/TelegramAdmin/"+action,"Admin",token)==HttpStatusCode.NotFound,"Missing schema POST denied: "+action);
+                    await db.Database.OpenConnectionAsync();
+                    await using var cmd=new Npgsql.NpgsqlCommand("SELECT to_regnamespace('telegram_community') IS NULL",(Npgsql.NpgsqlConnection)db.Database.GetDbConnection());
+                    That((bool)(await cmd.ExecuteScalarAsync())!,"No automatic schema creation");
+                }
+                finally{await db.Database.ExecuteSqlRawAsync("ALTER SCHEMA telegram_community_http_test RENAME TO telegram_community");}
+            }
+            Console.WriteLine("PASS TG11G2: enabled Admin view models and POST routes, missing schema fail-closed without schema creation.");
             Console.WriteLine("PASS TG11G1: real HTTP authorization, denied anonymous/Staff/User GET and POST, Admin antiforgery and disabled feature gates.");
         }
         finally{await app.StopAsync();}
