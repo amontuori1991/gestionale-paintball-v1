@@ -9,7 +9,7 @@ internal static class TelegramAdminChecks
         var type=typeof(TelegramAdminController);
         if(type.GetCustomAttribute<AuthorizeAttribute>()?.Roles!="Admin")throw new Exception("Admin role required");
         if(type.GetCustomAttribute<AllowAnonymousAttribute>()!=null)throw new Exception("Anonymous access");
-        foreach(var name in new[]{"Link","Restore"})
+        foreach(var name in new[]{"Link","Restore","SetBlocked"})
         {
         var link=type.GetMethod(name)!;
         if(link.GetCustomAttribute<HttpPostAttribute>()==null||link.GetCustomAttribute<ValidateAntiForgeryTokenAttribute>()==null||link.GetCustomAttribute<AllowAnonymousAttribute>()!=null)throw new Exception("Link authorization");

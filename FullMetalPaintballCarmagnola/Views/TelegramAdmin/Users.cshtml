@@ -1,0 +1,39 @@
+@model IReadOnlyList<Full_Metal_Paintball_Carmagnola.Models.TelegramAdminUser>
+@{
+    ViewData["Title"]="Moderazione Telegram";
+}
+<div class="container py-4">
+    <h1 class="h3"><i class="bi bi-telegram"></i> Moderazione utenti</h1>
+    <a asp-action="Index" class="btn btn-outline-secondary mb-3">Community Telegram</a>
+    @if(TempData["TelegramModerationMessage"] is string message)
+    {
+        <div class="alert alert-info" role="status">@message</div>
+    }
+    <p>Il blocco riguarda le funzioni del bot, non l'appartenenza al gruppo Telegram. Non annulla adesioni o prenotazioni esistenti: lo staff deve gestirle separatamente.</p>
+    <form method="get" asp-action="Users" class="d-flex gap-2 mb-3">
+        <input type="number" name="userId" min="1" class="form-control" placeholder="ID Telegram" aria-label="ID Telegram" />
+        <button class="btn btn-primary" type="submit">Cerca</button>
+    </form>
+    <div class="table-responsive">
+        <table class="table table-striped align-middle">
+            <thead><tr><th>ID Telegram</th><th>Stato</th><th>Adesioni aperte</th><th>Operazione</th></tr></thead>
+            <tbody>
+            @foreach(var u in Model)
+            {
+                <tr>
+                    <td>@u.Id</td><td>@(u.Blocked?"Bloccato":"Attivo")</td><td>@u.OpenCommitments</td>
+                    <td>
+                        <form asp-action="SetBlocked" method="post">
+                            @Html.AntiForgeryToken()
+                            <input type="hidden" name="userId" value="@u.Id" />
+                            <input type="hidden" name="blocked" value="@(u.Blocked?"false":"true")" />
+                            <button type="submit" class="btn btn-sm @(u.Blocked?"btn-outline-success":"btn-outline-danger")">@(u.Blocked?"Riabilita":"Blocca bot")</button>
+                        </form>
+                    </td>
+                </tr>
+            }
+            </tbody>
+        </table>
+    </div>
+    <small>Massimo 100 utenti. Ricerca per ID per individuare gli altri.</small>
+</div>

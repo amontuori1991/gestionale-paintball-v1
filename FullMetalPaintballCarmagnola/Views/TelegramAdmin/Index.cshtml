@@ -26,6 +26,7 @@
             <div class="col-sm-4"><div class="card card-body"><strong>Notifiche in coda</strong><span>@Model.PendingNotifications</span></div></div>
             <div class="col-sm-4"><div class="card card-body"><strong>Notifiche non riuscite</strong><span>@Model.FailedNotifications</span></div></div>
         </div>
+        <a asp-action="Users" class="btn btn-outline-primary mb-3"><i class="bi bi-person-lock"></i> Moderazione utenti</a>
         <p>Le prenotazioni si inseriscono esclusivamente nel gestionale dopo gli accordi con il referente. Il collegamento non crea nuove partite.</p>
         <div class="table-responsive">
             <table class="table table-striped align-middle">

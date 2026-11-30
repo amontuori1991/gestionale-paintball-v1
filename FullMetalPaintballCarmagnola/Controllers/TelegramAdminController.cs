@@ -11,7 +11,7 @@ namespace Full_Metal_Paintball_Carmagnola.Controllers;
 
 [Authorize(Roles = "Admin")]
 public sealed class TelegramAdminController(TesseramentoDbContext db,TelegramConfirmationService confirmation,
-    IOptions<TelegramWebhookSettings> options,TelegramBookingSyncService sync):Controller
+    IOptions<TelegramWebhookSettings> options,TelegramBookingSyncService sync,TelegramModerationService moderation):Controller
 {
     [HttpGet]
     public async Task<IActionResult> Index(CancellationToken ct)
@@ -75,5 +75,49 @@ public sealed class TelegramAdminController(TesseramentoDbContext db,TelegramCon
         var result=await sync.RestoreAsync(matchId,actor,settings.CommunityChatId,settings.StaffChatId,ct);
         TempData["TelegramAdminMessage"]=result=="restored"?"Conferma ripristinata. Notifiche accodate.":"Ripristino non consentito: verifica che la prenotazione coincida con le condizioni originali e sia ancora futura.";
         return RedirectToAction(nameof(Index));
+    }
+
+    [HttpGet]
+    public async Task<IActionResult> Users(long? userId,CancellationToken ct)
+    {
+        if(!options.Value.IsReady)return NotFound();
+        List<TelegramAdminUser> users=[];
+        await db.Database.OpenConnectionAsync(ct);
+        try
+        {
+            var conn=(NpgsqlConnection)db.Database.GetDbConnection();
+            await using(var check=new NpgsqlCommand("SELECT to_regclass('telegram_community.users') IS NOT NULL",conn))
+                if(!(bool)(await check.ExecuteScalarAsync(ct))!)return NotFound();
+            await using var cmd=new NpgsqlCommand("""
+                SELECT u.telegram_user_id,u.blocked,u.created_at,
+                    (SELECT count(*)::int FROM telegram_community.participants p JOIN telegram_community.matches m ON m.id=p.match_id
+                     WHERE p.telegram_user_id=u.telegram_user_id AND p.state IN ('active','waiting') AND m.status IN ('forming','pending_staff','confirmed'))
+                FROM telegram_community.users u
+                WHERE @id=0 OR u.telegram_user_id=@id
+                ORDER BY u.blocked DESC,u.created_at DESC LIMIT 100
+                """,conn);
+            cmd.Parameters.AddWithValue("id",userId.GetValueOrDefault());
+            await using var r=await cmd.ExecuteReaderAsync(ct);
+            while(await r.ReadAsync(ct))users.Add(new(r.GetInt64(0),r.GetBoolean(1),new DateTimeOffset(r.GetDateTime(2)),r.GetInt32(3)));
+            return View(users);
+        }
+        finally{await db.Database.CloseConnectionAsync();}
+    }
+
+    [HttpPost]
+    [ValidateAntiForgeryToken]
+    public async Task<IActionResult> SetBlocked(long userId,bool blocked,CancellationToken ct)
+    {
+        if(!options.Value.IsReady)return NotFound();
+        var actor=User.FindFirstValue(ClaimTypes.NameIdentifier);
+        if(string.IsNullOrWhiteSpace(actor))return Forbid();
+        var result=await moderation.SetBlockedAsync(userId,blocked,actor,ct);
+        TempData["TelegramModerationMessage"]=result switch
+        {
+            "updated"=>blocked?"Utente bloccato nel bot. Le adesioni già presenti restano da verificare.":"Utente riabilitato nel bot.",
+            "unchanged"=>"Nessuna variazione necessaria.",
+            _=>"Utente non trovato o operazione non valida."
+        };
+        return RedirectToAction(nameof(Users),new{userId});
     }
 }

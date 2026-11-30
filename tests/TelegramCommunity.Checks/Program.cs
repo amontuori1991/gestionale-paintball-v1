@@ -104,6 +104,7 @@ try
     TelegramBookingLinkChecks.Run();
     TelegramAdminChecks.Run();
     TelegramBookingSyncChecks.Run();
+    await TelegramModerationChecks.Run(db, conn);
     Console.WriteLine("PASS TG02: schema replay, isolation, weekend/category/deadline, duplicate/quantity/capacity guards, concurrent capacity, withdrawal and notification/update dedupe.");
 }
 finally
