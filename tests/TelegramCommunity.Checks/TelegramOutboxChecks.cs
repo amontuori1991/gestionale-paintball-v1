@@ -7,9 +7,10 @@ internal static class TelegramOutboxChecks
     private sealed class Delivery:ITelegramDelivery
     {
         public int Calls;
+        public long? LastEditId;
         public Queue<TelegramDeliveryResult> Results=new();
-        public Task<TelegramDeliveryResult> SendAsync(TelegramWebhookSettings s,long chat,string text,JsonElement? markup,string? callback,CancellationToken ct)
-        {Calls++;return Task.FromResult(Results.Dequeue());}
+        public Task<TelegramDeliveryResult> SendAsync(TelegramWebhookSettings s,long chat,string text,JsonElement? markup,string? callback,CancellationToken ct,long? editMessageId=null)
+        {Calls++;LastEditId=editMessageId;return Task.FromResult(Results.Dequeue());}
     }
     public static async Task Run(TesseramentoDbContext db,NpgsqlConnection conn)
     {
@@ -45,6 +46,29 @@ internal static class TelegramOutboxChecks
         var lease=await Add("sending");
         await service.DrainAsync(settings);
         That(await State(lease)=="failed","Expired lease not retried");
+        // Use an existing disposable proposal; isolate the retry left by the preceding check.
+        await using(var cmd=new NpgsqlCommand("UPDATE telegram_community.notifications SET state='failed' WHERE state='pending'",conn))await cmd.ExecuteNonQueryAsync();
+        Guid match;
+        await using(var cmd=new NpgsqlCommand("SELECT id FROM telegram_community.matches WHERE organizer_id=301 LIMIT 1",conn))match=(Guid)(await cmd.ExecuteScalarAsync())!;
+        async Task AddCommunity(string kind)
+        {
+            await using var cmd=new NpgsqlCommand("""
+                INSERT INTO telegram_community.notifications(id,match_id,chat_id,dedupe_key,kind,payload)
+                VALUES (@id,@match,-10001,@key,@kind,jsonb_build_object())
+                """,conn);
+            var id=Guid.NewGuid();cmd.Parameters.AddWithValue("id",id);cmd.Parameters.AddWithValue("match",match);
+            cmd.Parameters.AddWithValue("key",id.ToString());cmd.Parameters.AddWithValue("kind",kind);await cmd.ExecuteNonQueryAsync();
+        }
+        await AddCommunity("proposal_created");fake.Results.Enqueue(new("sent",555));
+        await service.DrainAsync(settings);
+        That(fake.LastEditId==null,"First publication sends");
+        await AddCommunity("participation_changed");fake.Results.Enqueue(new("sent",555));
+        await service.DrainAsync(settings);
+        That(fake.LastEditId==555,"Participation edits original");
+        await AddCommunity("proposal_expired");fake.Results.Enqueue(new("sent",555));
+        await service.DrainAsync(settings);
+        That(fake.LastEditId==555,"Expiry edits original");
+        Console.WriteLine("PASS TG11B: first community publication and subsequent edits reuse message ID.");
         Console.WriteLine("PASS TG07B: delivery gate, send, replay, rate-limit retry, ambiguous outcome and expired lease.");
     }
 }

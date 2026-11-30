@@ -11,11 +11,11 @@ namespace Full_Metal_Paintball_Carmagnola.Services;
 public sealed record TelegramDeliveryResult(string Outcome,long? MessageId=null,int RetrySeconds=0);
 public interface ITelegramDelivery
 {
-    Task<TelegramDeliveryResult> SendAsync(TelegramWebhookSettings settings,long chat,string text,JsonElement? markup,string? callback,CancellationToken ct);
+    Task<TelegramDeliveryResult> SendAsync(TelegramWebhookSettings settings,long chat,string text,JsonElement? markup,string? callback,CancellationToken ct,long? editMessageId=null);
 }
 public sealed class TelegramDelivery(HttpClient http):ITelegramDelivery
 {
-    public async Task<TelegramDeliveryResult> SendAsync(TelegramWebhookSettings settings,long chat,string text,JsonElement? markup,string? callback,CancellationToken ct)
+    public async Task<TelegramDeliveryResult> SendAsync(TelegramWebhookSettings settings,long chat,string text,JsonElement? markup,string? callback,CancellationToken ct,long? editMessageId=null)
     {
         if(!settings.CanDeliver) return new("failed");
         var url="https://api.telegram.org/bot"+settings.BotToken+"/";
@@ -29,7 +29,12 @@ public sealed class TelegramDelivery(HttpClient http):ITelegramDelivery
         {
             var body=new Dictionary<string,object>{{"chat_id",chat},{"text",text}};
             if(markup.HasValue)body["reply_markup"]=markup.Value;
-            using var response=await http.PostAsJsonAsync(url+"sendMessage",body,ct);
+            if(editMessageId.HasValue)
+            {
+                body["message_id"]=editMessageId.Value;
+                if(!markup.HasValue)body["reply_markup"]=new{inline_keyboard=Array.Empty<object>()};
+            }
+            using var response=await http.PostAsJsonAsync(url+(editMessageId.HasValue?"editMessageText":"sendMessage"),body,ct);
             using var json=JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct));
             var root=json.RootElement;
             if(response.IsSuccessStatusCode && root.TryGetProperty("ok",out var ok) && ok.ValueKind==JsonValueKind.True)
@@ -37,6 +42,11 @@ public sealed class TelegramDelivery(HttpClient http):ITelegramDelivery
                 if(root.TryGetProperty("result",out var result)&&result.TryGetProperty("message_id",out var id)&&id.TryGetInt64(out var messageId))return new("sent",messageId);
                 return new("uncertain");
             }
+            if(editMessageId.HasValue && (int)response.StatusCode==400 &&
+                root.TryGetProperty("description",out var description) &&
+                description.ValueKind==JsonValueKind.String &&
+                description.GetString()!.Contains("message is not modified",StringComparison.OrdinalIgnoreCase))
+                return new("sent",editMessageId);
             if((int)response.StatusCode==429)
             {
                 int seconds=60;
@@ -76,10 +86,17 @@ public sealed class TelegramOutboxService(TesseramentoDbContext db,ITelegramDeli
                     FROM telegram_community.notifications
                     WHERE state='pending' AND next_attempt_at<=@now
                     AND (chat_id<0 OR kind='privacy_reply' OR NOT EXISTS(SELECT 1 FROM telegram_community.users u WHERE u.telegram_user_id=notifications.chat_id AND u.blocked))
+                    AND (match_id IS NULL OR chat_id<>@community OR NOT EXISTS(
+                        SELECT 1 FROM telegram_community.notifications prior
+                        WHERE prior.match_id=notifications.match_id AND prior.chat_id=notifications.chat_id
+                          AND prior.id<>notifications.id AND
+                          (prior.state='sending' OR (prior.state='pending' AND (prior.created_at,prior.id)<(notifications.created_at,notifications.id)))))
+                    
                     ORDER BY created_at,id LIMIT 1 FOR UPDATE SKIP LOCKED
                     """,conn,tr))
                 {
                     cmd.Parameters.AddWithValue("now",now);
+                    cmd.Parameters.AddWithValue("community",settings.CommunityChatId);
                     await using var r=await cmd.ExecuteReaderAsync(ct);
                     if(await r.ReadAsync(ct))
                     {
@@ -114,24 +131,26 @@ public sealed class TelegramOutboxService(TesseramentoDbContext db,ITelegramDeli
                 else if(match.HasValue && kind is "proposal_created" or "participation_changed" or "threshold_changed" or "proposal_expired" or "waitlist_promoted" or "proposal_confirmed" or "booking_review_required" or "booking_cancelled")
                 {
                     // Render current state, not a stale snapshot of participant counts.
-                    string? text=null;JsonElement? markup=null;
+                    string? text=null;JsonElement? markup=null;long? editId=null;
                     await db.Database.OpenConnectionAsync(ct);
                     try
                     {
                         var conn=(NpgsqlConnection)db.Database.GetDbConnection();
                         await using var cmd=new NpgsqlCommand("""
-                            SELECT category,pricing_code,starts_at,duration_minutes,price_per_player,active_count,capacity,status,booking_review_required
+                            SELECT category,pricing_code,starts_at,duration_minutes,price_per_player,active_count,capacity,status,booking_review_required,community_message_id
                             FROM telegram_community.matches WHERE id=@m
                             """,conn);
                         cmd.Parameters.AddWithValue("m",match.Value);
                         await using var r=await cmd.ExecuteReaderAsync(ct);
                         if(await r.ReadAsync(ct))
                         {
+                            if(chat==settings.CommunityChatId && !r.IsDBNull(9))editId=r.GetInt64(9);
                             var status=r.GetString(7);
                             if(status=="confirmed"&&r.GetBoolean(8))status="review";
                             var label=status switch {"forming"=>"In formazione","pending_staff"=>"In attesa staff","expired"=>"Scaduta","confirmed"=>"Confermata","cancelled"=>"Annullata","review"=>"Conferma sospesa: contattare lo staff","completed"=>"Conclusa",_=>status};
                             var when=TimeZoneInfo.ConvertTime(new DateTimeOffset(r.GetDateTime(2)),TelegramAvailabilityService.RomeZone);
                             var title=kind switch {"proposal_confirmed"=>"Partita confermata dallo staff","proposal_created"=>"Nuova proposta","proposal_expired"=>"Proposta scaduta","waitlist_promoted"=>"Posti assegnati dalla lista d'attesa","threshold_changed"=>"Aggiornamento per lo staff",_=>"Aggiornamento partecipanti"};
+                            if(chat==settings.CommunityChatId)title="Community Full Metal Paintball — proposta";
                             if(status=="review")title="Prenotazione modificata: verifica dello staff necessaria";
                             if(status=="cancelled")title="Prenotazione annullata";
                             text=$"{title}\n{r.GetString(0)} — {r.GetString(1)}\n{when:dd/MM/yyyy HH:mm} — {r.GetInt32(3)} min\n{r.GetDecimal(4):0.00} € a persona\nGiocatori: {r.GetInt32(5)}/{r.GetInt32(6)}\n{label}";
@@ -145,7 +164,9 @@ public sealed class TelegramOutboxService(TesseramentoDbContext db,ITelegramDeli
                         }
                     }
                     finally{await db.Database.CloseConnectionAsync();}
-                    result=text==null?new("failed"):await delivery.SendAsync(settings,chat,text,markup,null,ct);
+                    // Never create a replacement post after an ambiguous initial send or deleted original.
+                    result=text==null || (chat==settings.CommunityChatId && kind!="proposal_created" && !editId.HasValue)
+                        ?new("failed"):await delivery.SendAsync(settings,chat,text,markup,null,ct,editId);
                 }
                 else result=new("failed");
             }
