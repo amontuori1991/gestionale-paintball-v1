@@ -5,6 +5,7 @@
     Func<string, bool> Mostra = feature => dashboardFeaturesVisibili.Contains(feature);
     var dashboardButtons = new Dictionary<string, (string ButtonClass, string Icon, string Url)>
     {
+        ["Community Telegram"] = ("btn-outline-info", "bi-telegram", Url.Action("Index", "TelegramAdmin") ?? "#"),
         ["Profilo Azienda"] = ("btn-outline-info", "bi-building", Url.Action("Index", "ProfiloAzienda") ?? "#"),
         ["Buoni regalo"] = ("btn-outline-success", "bi-gift", Url.Action("Index", "BuoniRegalo") ?? "#"),
         ["Crea Volantini"] = ("btn-outline-warning", "bi-file-earmark-richtext", Url.Action("Index", "Volantini") ?? "#"),
@@ -621,7 +622,7 @@
             <form asp-action="SalvaPreferenzeDashboard" asp-controller="Dashboard" method="post" class="preferences-body">
                 @Html.AntiForgeryToken()
                 <div class="feature-options">
-                    @foreach (var feature in permessiVisibili)
+                    @foreach (var feature in permessiVisibili.Where(f => f != "Community Telegram" || User.IsInRole("Admin")))
                     {
                         var inputId = $"dashboard-feature-{feature.Replace(" ", "-").Replace("/", "-")}";
                         <div class="feature-option-row" data-feature="@feature">
@@ -653,7 +654,7 @@
     </div>
 
     <div class="dashboard-btns">
-        @foreach (var feature in dashboardFeaturesVisibili.Where(dashboardButtons.ContainsKey))
+        @foreach (var feature in dashboardFeaturesVisibili.Where(dashboardButtons.ContainsKey).Where(f => f != "Community Telegram" || User.IsInRole("Admin")))
         {
             var button = dashboardButtons[feature];
             <div class="btn-container">

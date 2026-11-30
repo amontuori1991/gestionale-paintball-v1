@@ -109,7 +109,7 @@ public class DashboardController : Controller
         return RedirectToAction(nameof(Index));
     }
 
-    private static readonly string[] AdminFeatures = ["Profilo Azienda", "Crea Volantini"];
+    private static readonly string[] AdminFeatures = ["Profilo Azienda", "Crea Volantini", "Community Telegram"];
 
     private static HashSet<string> ParseFeatureSet(string? featuresJson)
     {
