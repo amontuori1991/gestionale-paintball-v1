@@ -110,7 +110,7 @@ public sealed class TelegramOutboxService(TesseramentoDbContext db,ITelegramDeli
                     var callback=p.TryGetProperty("callback_query_id",out var cb)&&cb.ValueKind==JsonValueKind.String?cb.GetString():null;
                     result=await delivery.SendAsync(settings,chat,text,markup,callback,ct);
                 }
-                else if(match.HasValue && kind is "proposal_created" or "participation_changed" or "threshold_changed" or "proposal_expired" or "waitlist_promoted")
+                else if(match.HasValue && kind is "proposal_created" or "participation_changed" or "threshold_changed" or "proposal_expired" or "waitlist_promoted" or "proposal_confirmed")
                 {
                     // Render current state, not a stale snapshot of participant counts.
                     string? text=null;JsonElement? markup=null;
@@ -129,7 +129,7 @@ public sealed class TelegramOutboxService(TesseramentoDbContext db,ITelegramDeli
                             var status=r.GetString(7);
                             var label=status switch {"forming"=>"In formazione","pending_staff"=>"In attesa staff","expired"=>"Scaduta","confirmed"=>"Confermata","cancelled"=>"Annullata",_=>status};
                             var when=TimeZoneInfo.ConvertTime(new DateTimeOffset(r.GetDateTime(2)),TelegramAvailabilityService.RomeZone);
-                            var title=kind switch {"proposal_created"=>"Nuova proposta","proposal_expired"=>"Proposta scaduta","waitlist_promoted"=>"Posti assegnati dalla lista d'attesa","threshold_changed"=>"Aggiornamento per lo staff",_=>"Aggiornamento partecipanti"};
+                            var title=kind switch {"proposal_confirmed"=>"Partita confermata dallo staff","proposal_created"=>"Nuova proposta","proposal_expired"=>"Proposta scaduta","waitlist_promoted"=>"Posti assegnati dalla lista d'attesa","threshold_changed"=>"Aggiornamento per lo staff",_=>"Aggiornamento partecipanti"};
                             text=$"{title}\n{r.GetString(0)} — {r.GetString(1)}\n{when:dd/MM/yyyy HH:mm} — {r.GetInt32(3)} min\n{r.GetDecimal(4):0.00} € a persona\nGiocatori: {r.GetInt32(5)}/{r.GetInt32(6)}\n{label}";
                             if(status is "forming" or "pending_staff")
                             {

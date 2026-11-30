@@ -53,6 +53,7 @@ builder.Services.AddScoped<TelegramProposalService>();
 builder.Services.AddScoped<TelegramPrivateWizard>();
 builder.Services.AddScoped<TelegramParticipationService>();
 builder.Services.AddScoped<TelegramExpiryService>();
+builder.Services.AddScoped<TelegramConfirmationService>();
 builder.Services.AddScoped<TelegramOutboxService>();
 builder.Services.AddHttpClient<ITelegramDelivery,TelegramDelivery>(client =>
 {
