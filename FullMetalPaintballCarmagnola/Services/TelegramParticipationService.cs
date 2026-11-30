@@ -11,11 +11,12 @@ public sealed class TelegramParticipationService(TesseramentoDbContext db, TimeP
 {
     // All participating writers serialize on the match row. No real booking is created.
     public async Task<TelegramParticipationResult> ApplyAsync(long user, Guid match, int? quantity,
-        long communityChat, long staffChat, CancellationToken ct=default)
+        long communityChat, long staffChat, CancellationToken ct=default, bool useExistingTransaction=false)
     {
         if(user<=0 || match==Guid.Empty || quantity is <1 or >16 || communityChat>=0 || staffChat>=0 || communityChat==staffChat)
             return new("invalid");
-        await using var tx=await db.Database.BeginTransactionAsync(ct);
+        await using var owned=useExistingTransaction?null:await db.Database.BeginTransactionAsync(ct);
+        var tx=owned??db.Database.CurrentTransaction??throw new InvalidOperationException("Missing transaction");
         var conn=(NpgsqlConnection)db.Database.GetDbConnection();
         var transaction=(NpgsqlTransaction)tx.GetDbTransaction();
         NpgsqlCommand Command(string sql, params (string,object)[] args)
@@ -106,7 +107,7 @@ public sealed class TelegramParticipationService(TesseramentoDbContext db, TimeP
         await Exec("INSERT INTO telegram_community.audit_log(match_id,actor_telegram_id,event_type) VALUES (@m,@u,@e)",("m",match),("u",user),("e","participation_"+next));
         await Notify(communityChat,"participation_changed",new{matchId=match,participants=count,capacity,status=newStatus});
         if(status!=newStatus) await Notify(staffChat,"threshold_changed",new{matchId=match,participants=count,status=newStatus});
-        await tx.CommitAsync(ct);
+        if(owned!=null) await owned.CommitAsync(ct);
         return new(next,count,newStatus);
     }
 }

@@ -1,3 +1,5 @@
+using Microsoft.EntityFrameworkCore.Storage;
+using Npgsql;
 using System.Globalization;
 using System.Net.Http.Json;
 using System.Text;
@@ -49,7 +51,7 @@ public sealed record TelegramWizardInput(long UpdateId, long UserId, Guid? Revis
 public sealed record TelegramWizardButton(string text, string callback_data);
 
 public sealed class TelegramPrivateWizard(TesseramentoDbContext db, TelegramProposalService proposals,
-    TelegramAvailabilityService availability, ITelegramMembership membership, TimeProvider clock)
+    TelegramAvailabilityService availability, ITelegramMembership membership, TimeProvider clock, TelegramParticipationService? participation=null)
 {
     private static readonly CultureInfo Italian = CultureInfo.GetCultureInfo("it-IT");
     public static bool TryParse(JsonElement root, out TelegramWizardInput? input)
@@ -77,11 +79,15 @@ public sealed class TelegramPrivateWizard(TesseramentoDbContext db, TelegramProp
             !P(message,"chat",out var chat)||S(chat,"type")!="private"||!L(chat,"id",out var chatId)||chatId!=user) return false;
         if(!isCallback)
         {
-            if(raw is not ("/start" or "/crea" or "/start@FullMetalPaintballBot")) return false;
-            input=new(update,user,null,"start",null,null); return true;
+            if(raw is not ("/start" or "/crea" or "/start@FullMetalPaintballBot" or "/partite" or "/miepartite")) return false;
+            input=new(update,user,null,raw=="/partite"?"browse":raw=="/miepartite"?"mine":"start",null,null); return true;
         }
         if(raw==null||Encoding.UTF8.GetByteCount(raw)>64) return false;
         var parts=raw.Split(':',4);
+        if(parts.Length==4 && parts[0]=="j" && Guid.TryParseExact(parts[1],"N",out var match) && parts[2] is "v" or "q" or "x" or "b" or "m")
+        {
+            input=new(update,user,match,"join_"+parts[2],parts[3],callback); return true;
+        }
         if(parts.Length!=4||parts[0]!="p"||!Guid.TryParseExact(parts[1],"N",out var revision)) return false;
         var action=parts[2] switch {"c"=>"category","f"=>"formula","d"=>"date","s"=>"slot","q"=>"quantity","y"=>"publish","x"=>"cancel","n"=>"page","r"=>"resume",_=>null};
         if(action==null) return false;
@@ -110,6 +116,10 @@ public sealed class TelegramPrivateWizard(TesseramentoDbContext db, TelegramProp
         string message;
         List<TelegramWizardButton[]> rows=[];
         if(!member) message="Per creare una partita devi essere membro della Community Full Metal Paintball.";
+        else if(input.Action is "browse" or "mine" || input.Action.StartsWith("join_",StringComparison.Ordinal))
+        {
+            (message,rows)=await RenderParticipationAsync(input,settings,ct);
+        }
         else
         {
             var action=input.Action=="page"?"resume":input.Action;
@@ -132,6 +142,7 @@ public sealed class TelegramPrivateWizard(TesseramentoDbContext db, TelegramProp
                 rows=screen.Rows;
             }
             if(string.IsNullOrEmpty(message)) message="Invia /start per creare o riprendere una proposta.";
+            if(result.Code!="blocked") { rows.Add([new("Partite disponibili","j:"+Guid.Empty.ToString("N")+":b:0")]); rows.Add([new("Le mie partite","j:"+Guid.Empty.ToString("N")+":m:0")]); }
         }
         var payload=JsonSerializer.Serialize(new{ text=message, reply_markup=new{inline_keyboard=rows}, callback_query_id=input.CallbackId });
         await db.Database.ExecuteSqlInterpolatedAsync($"""
@@ -141,6 +152,103 @@ public sealed class TelegramPrivateWizard(TesseramentoDbContext db, TelegramProp
             """,ct);
         await tx.CommitAsync(ct);
         return TelegramIngressResult.Recorded;
+    }
+
+    private async Task<(string Text,List<TelegramWizardButton[]> Rows)> RenderParticipationAsync(TelegramWizardInput input,TelegramWebhookSettings settings,CancellationToken ct)
+    {
+        List<TelegramWizardButton[]> rows=[];
+        var conn=(NpgsqlConnection)db.Database.GetDbConnection();
+        var tx=(NpgsqlTransaction)db.Database.CurrentTransaction!.GetDbTransaction();
+        NpgsqlCommand Command(string sql)
+        {
+            var cmd=new NpgsqlCommand(sql,conn,tx);
+            cmd.Parameters.AddWithValue("u",input.UserId);
+            cmd.Parameters.AddWithValue("now",clock.GetUtcNow());
+            cmd.Parameters.AddWithValue("m",input.Revision??Guid.Empty);
+            return cmd;
+        }
+        string Button(Guid id,string action,string value="")=>$"j:{id:N}:{action}:{value}";
+        await using(var guard=Command("SELECT EXISTS(SELECT 1 FROM telegram_community.users WHERE telegram_user_id=@u AND blocked)"))
+            if((bool)(await guard.ExecuteScalarAsync(ct))!) return ("Accesso non disponibile.",rows);
+        var action=input.Action;
+        string notice="";
+        if(action is "join_q" or "join_x")
+        {
+            if(participation==null || input.Revision==null) return ("Funzione non disponibile.",rows);
+            int? quantity=null;
+            if(action=="join_q")
+            {
+                if(!int.TryParse(input.Value,out var n)||n is <1 or >16) return ("Quantità non valida.",rows);
+                quantity=n;
+            }
+            var result=await participation.ApplyAsync(input.UserId,input.Revision.Value,quantity,settings.CommunityChatId,settings.StaffChatId,ct,true);
+            notice=result.Code switch
+            {
+                "active"=>"Adesione registrata.", "waiting"=>"Gruppo in lista d'attesa.", "withdrawn"=>"Rinuncia registrata.",
+                "unchanged"=>"Nessuna modifica.", "overlap"=>"Hai già una partecipazione in un orario sovrapposto.",
+                "increase_unavailable"=>"Non ci sono posti per aumentare il gruppo; mantieni i posti già assegnati.",
+                "deadline"=>"Termine adesioni raggiunto.", "closed"=>"Modifica non consentita. Contatta lo staff.",
+                _=>"Operazione non disponibile."
+            };
+            action="join_v";
+        }
+        if(action is "browse" or "mine" or "join_b" or "join_m")
+        {
+            var mine=action is "mine" or "join_m";
+            var page=int.TryParse(input.Value,out var parsed)?Math.Clamp(parsed,0,100):0;
+            var sql=mine?"""
+                SELECT m.id,m.category,m.starts_at,m.active_count,m.capacity
+                FROM telegram_community.matches m JOIN telegram_community.participants p ON p.match_id=m.id
+                WHERE p.telegram_user_id=@u AND p.state IN ('active','waiting') AND m.starts_at>@now
+                AND m.status IN ('forming','pending_staff','confirmed')
+                ORDER BY m.starts_at,m.id LIMIT 9 OFFSET @offset
+                """:"""
+                SELECT m.id,m.category,m.starts_at,m.active_count,m.capacity
+                FROM telegram_community.matches m
+                WHERE m.status IN ('forming','pending_staff') AND m.deadline_at>@now
+                ORDER BY m.starts_at,m.id LIMIT 9 OFFSET @offset
+                """;
+            await using var cmd=Command(sql);cmd.Parameters.AddWithValue("offset",page*8);
+            await using var r=await cmd.ExecuteReaderAsync(ct);
+            int n=0;bool more=false;
+            while(await r.ReadAsync(ct))
+            {
+                if(n++==8){more=true;break;}
+                var when=TimeZoneInfo.ConvertTime(new DateTimeOffset(r.GetDateTime(2)),TelegramAvailabilityService.RomeZone);
+                rows.Add([new($"{r.GetString(1)} {when:dd/MM HH:mm} — {r.GetInt32(3)}/{r.GetInt32(4)}",Button(r.GetGuid(0),"v"))]);
+            }
+            var nav=mine?"m":"b";
+            if(page>0)rows.Add([new("◀ Precedenti",Button(Guid.Empty,nav,(page-1).ToString()))]);
+            if(more&&page<100)rows.Add([new("Successivi ▶",Button(Guid.Empty,nav,(page+1).ToString()))]);
+            return (n==0?"Nessuna partita disponibile.":mine?"Le tue partite":"Proposte disponibili — non sono prenotazioni confermate.",rows);
+        }
+        await using(var cmd=Command("""
+            SELECT m.category,m.pricing_code,m.starts_at,m.duration_minutes,m.price_per_player,m.active_count,m.capacity,m.status,m.deadline_at,
+                COALESCE(p.state,''),COALESCE(p.quantity,0)
+            FROM telegram_community.matches m LEFT JOIN telegram_community.participants p ON p.match_id=m.id AND p.telegram_user_id=@u
+            WHERE m.id=@m
+            """))
+        await using(var r=await cmd.ExecuteReaderAsync(ct))
+        {
+            if(!await r.ReadAsync(ct))return ("Proposta non trovata.",rows);
+            var when=TimeZoneInfo.ConvertTime(new DateTimeOffset(r.GetDateTime(2)),TelegramAvailabilityService.RomeZone);
+            var status=r.GetString(7);var state=r.GetString(9);var quantity=r.GetInt32(10);
+            var label=status switch {"forming"=>"In formazione","pending_staff"=>"In attesa staff","confirmed"=>"Confermata","expired"=>"Scaduta","cancelled"=>"Annullata",_=>status};
+            var text=$"{r.GetString(0)} — {r.GetString(1)}\n{when:dd/MM/yyyy HH:mm} — {r.GetInt32(3)} min\n{r.GetDecimal(4).ToString("0.00",Italian)} € a persona\nGiocatori: {r.GetInt32(5)}/{r.GetInt32(6)}\n{label}";
+            if(state is "active" or "waiting")text+=$"\nIl tuo gruppo: {quantity} ({(state=="active"?"aderente":"lista d'attesa")})";
+            var id=input.Revision!.Value;
+            if(status is "forming" or "pending_staff")
+            {
+                if(clock.GetUtcNow()<new DateTimeOffset(r.GetDateTime(8)))
+                {
+                    text+="\nScegli il numero TOTALE dei tuoi giocatori.";
+                    for(int i=1;i<=16;i+=4)rows.Add(Enumerable.Range(i,4).Select(n=>new TelegramWizardButton(n.ToString(),Button(id,"q",n.ToString()))).ToArray());
+                }
+                if((state is "active" or "waiting")&&clock.GetUtcNow()<new DateTimeOffset(r.GetDateTime(2)))rows.Add([new("Rinuncia al gruppo",Button(id,"x"))]);
+            }
+            rows.Add([new("Torna alle partite",Button(Guid.Empty,"b","0"))]);
+            return (string.IsNullOrEmpty(notice)?text:notice+"\n\n"+text,rows);
+        }
     }
 
     private async Task<(string Text,List<TelegramWizardButton[]> Rows)> RenderAsync(TelegramProposalDraft d,string? page,CancellationToken ct)

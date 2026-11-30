@@ -132,6 +132,19 @@ public sealed class TelegramProposalService(TesseramentoDbContext db,
                         d=d with {Step="date",LocalDate=null,StartsAt=null,Quantity=null}; break;
                     }
                     var start=d.StartsAt!.Value;
+                    await using(var overlap=new NpgsqlCommand("""
+                        SELECT EXISTS(SELECT 1 FROM telegram_community.participants p
+                        JOIN telegram_community.matches m ON m.id=p.match_id
+                        WHERE p.telegram_user_id=@u AND p.state IN ('active','waiting')
+                        AND m.status IN ('forming','pending_staff','confirmed')
+                        AND m.starts_at<@end AND m.starts_at+make_interval(mins=>m.duration_minutes)>@start)
+                        """,conn,transaction))
+                    {
+                        overlap.Parameters.AddWithValue("u",userId);
+                        overlap.Parameters.AddWithValue("start",start);
+                        overlap.Parameters.AddWithValue("end",start.AddMinutes(f.DurationMinutes.Value));
+                        if((bool)(await overlap.ExecuteScalarAsync(ct))!) return new("duplicate_proposal",d);
+                    }
                     // Identical open proposals by the same organizer are not recreated.
                     await using(var existing=new NpgsqlCommand("""
                         SELECT id FROM telegram_community.matches
