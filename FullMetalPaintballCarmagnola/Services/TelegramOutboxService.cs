@@ -66,6 +66,34 @@ public sealed class TelegramOutboxService(TesseramentoDbContext db,ITelegramDeli
     {
         if(!settings.CanDeliver)return 0;
         if(limit is <1 or >50)throw new ArgumentOutOfRangeException(nameof(limit));
+        // One dispatcher at a time across instances. Session lock is released in finally,
+        // and no DB transaction is held during an external HTTP call.
+        await db.Database.OpenConnectionAsync(ct);
+        var dispatcherConnection=(NpgsqlConnection)db.Database.GetDbConnection();
+        bool locked=false;
+        try
+        {
+            await using(var lockCommand=new NpgsqlCommand("SELECT pg_try_advisory_lock(714620022)",dispatcherConnection))
+                locked=(bool)(await lockCommand.ExecuteScalarAsync(ct))!;
+            if(!locked)return 0;
+            return await DrainLockedAsync(settings,limit,ct);
+        }
+        finally
+        {
+            try
+            {
+                if(locked)
+                {
+                    await using var unlock=new NpgsqlCommand("SELECT pg_advisory_unlock(714620022)",dispatcherConnection);
+                    await unlock.ExecuteScalarAsync(CancellationToken.None);
+                }
+            }
+            finally{await db.Database.CloseConnectionAsync();}
+        }
+    }
+
+    private async Task<int> DrainLockedAsync(TelegramWebhookSettings settings,int limit,CancellationToken ct)
+    {
         int processed=0;
         for(int i=0;i<limit;i++)
         {
@@ -76,6 +104,12 @@ public sealed class TelegramOutboxService(TesseramentoDbContext db,ITelegramDeli
             {
                 var conn=(NpgsqlConnection)db.Database.GetDbConnection();
                 var tr=(NpgsqlTransaction)tx.GetDbTransaction();
+                await using(var pause=new NpgsqlCommand("SELECT paused_until>@now FROM telegram_community.delivery_control WHERE singleton",conn,tr))
+                {
+                    pause.Parameters.AddWithValue("now",now);
+                    // Fail closed on missing singleton.
+                    if(await pause.ExecuteScalarAsync(ct) is not bool paused || paused)return processed;
+                }
                 // Expired sending leases are ambiguous: no blind replay of a potentially delivered message.
                 await db.Database.ExecuteSqlInterpolatedAsync($"""
                     UPDATE telegram_community.notifications SET state='failed',lease_until=NULL
@@ -176,6 +210,14 @@ public sealed class TelegramOutboxService(TesseramentoDbContext db,ITelegramDeli
             var state=result.Outcome=="sent"?"sent":result.Outcome=="retry"&&attempts<5?"pending":"failed";
             await using(var tx=await db.Database.BeginTransactionAsync(ct))
             {
+                if(result.Outcome=="retry")
+                {
+                    var until=finish.AddSeconds(Math.Clamp(result.RetrySeconds,1,86400));
+                    await db.Database.ExecuteSqlInterpolatedAsync($"""
+                        UPDATE telegram_community.delivery_control SET paused_until=GREATEST(paused_until,{until}),updated_at={finish}
+                        WHERE singleton
+                        """,ct);
+                }
                 var changed=await db.Database.ExecuteSqlInterpolatedAsync($"""
                     UPDATE telegram_community.notifications SET state={state},lease_until=NULL,
                     next_attempt_at={finish.AddSeconds(Math.Clamp(result.RetrySeconds,1,86400))},

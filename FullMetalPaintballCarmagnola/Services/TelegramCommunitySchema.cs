@@ -140,6 +140,12 @@ public static class TelegramCommunitySchema
             telegram_message_id bigint,
             created_at timestamptz NOT NULL DEFAULT now()
         );
+        CREATE TABLE IF NOT EXISTS telegram_community.delivery_control (
+            singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+            paused_until timestamptz NOT NULL DEFAULT '-infinity',
+            updated_at timestamptz NOT NULL DEFAULT now()
+        );
+        INSERT INTO telegram_community.delivery_control(singleton) VALUES (true) ON CONFLICT DO NOTHING;
         CREATE INDEX IF NOT EXISTS notifications_due_idx
             ON telegram_community.notifications(state, next_attempt_at);
 

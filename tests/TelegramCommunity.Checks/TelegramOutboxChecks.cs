@@ -40,6 +40,12 @@ internal static class TelegramOutboxChecks
         var retry=await Add();fake.Results.Enqueue(new("retry",null,60));
         await service.DrainAsync(settings);
         That(await State(retry)=="pending","Rate limit retry");
+        var duringPause=await Add();
+        var callsBeforePause=fake.Calls;
+        That(await service.DrainAsync(settings)==0&&fake.Calls==callsBeforePause,"Global pause protects other notifications");
+        That(await State(duringPause)=="pending","Pause preserves pending rows");
+        // Simulate elapsed cooldown without waiting in CI.
+        await using(var cmd=new NpgsqlCommand("UPDATE telegram_community.delivery_control SET paused_until=now()-interval '1 second'; UPDATE telegram_community.notifications SET state='failed' WHERE id='"+duringPause+"'",conn))await cmd.ExecuteNonQueryAsync();
         var uncertain=await Add();fake.Results.Enqueue(new("uncertain"));
         await service.DrainAsync(settings);
         That(await State(uncertain)=="failed","Ambiguous send not retried");
@@ -68,6 +74,7 @@ internal static class TelegramOutboxChecks
         await AddCommunity("proposal_expired");fake.Results.Enqueue(new("sent",555));
         await service.DrainAsync(settings);
         That(fake.LastEditId==555,"Expiry edits original");
+        Console.WriteLine("PASS TG11C: global cooldown blocks all pending sends and survives a new drain.");
         Console.WriteLine("PASS TG11B: first community publication and subsequent edits reuse message ID.");
         Console.WriteLine("PASS TG07B: delivery gate, send, replay, rate-limit retry, ambiguous outcome and expired lease.");
     }
