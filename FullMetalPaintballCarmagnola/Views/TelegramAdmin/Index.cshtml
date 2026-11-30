@@ -1,0 +1,94 @@
+@model Full_Metal_Paintball_Carmagnola.Models.TelegramAdminPage
+@using Full_Metal_Paintball_Carmagnola.Services
+@{
+    ViewData["Title"]="Community Telegram";
+    string Label(string state)=>state switch {
+        "forming"=>"In formazione","pending_staff"=>"In attesa staff","confirmed"=>"Confermata",
+        "expired"=>"Scaduta","cancelled"=>"Annullata","completed"=>"Conclusa","conflict"=>"Conflitto","review"=>"Conferma sospesa — verifica necessaria",_=>state};
+}
+<div class="container py-4">
+    <div class="d-flex flex-wrap justify-content-between align-items-center mb-3">
+        <h1 class="h3"><i class="bi bi-telegram text-primary"></i> Community Telegram</h1>
+        <a asp-controller="Dashboard" asp-action="Index" class="btn btn-outline-secondary">Dashboard</a>
+    </div>
+    @if (TempData["TelegramAdminMessage"] is string message)
+    {
+        <div class="alert alert-info" role="status">@message</div>
+    }
+    @if (!Model.Ready)
+    {
+        <div class="alert alert-warning">Community non attiva o database Telegram non inizializzato. Nessuna operazione disponibile.</div>
+    }
+    else
+    {
+        <div class="row g-3 mb-3">
+            <div class="col-sm-4"><div class="card card-body"><strong>Proposte mostrate</strong><span>@Model.Matches.Count</span></div></div>
+            <div class="col-sm-4"><div class="card card-body"><strong>Notifiche in coda</strong><span>@Model.PendingNotifications</span></div></div>
+            <div class="col-sm-4"><div class="card card-body"><strong>Notifiche non riuscite</strong><span>@Model.FailedNotifications</span></div></div>
+        </div>
+        <a asp-action="Users" class="btn btn-outline-primary mb-3"><i class="bi bi-person-lock"></i> Moderazione utenti</a>
+        <p>Le prenotazioni si inseriscono esclusivamente nel gestionale dopo gli accordi con il referente. Il collegamento non crea nuove partite.</p>
+        <div class="table-responsive">
+            <table class="table table-striped align-middle">
+                <thead><tr><th>Data e ora</th><th>Formula</th><th>Giocatori</th><th>Stato</th><th>Prenotazione</th></tr></thead>
+                <tbody>
+                @foreach(var m in Model.Matches)
+                {
+                    var local=TimeZoneInfo.ConvertTime(m.Start,TelegramAvailabilityService.RomeZone);
+                    <tr>
+                        <td>@local.ToString("dd/MM/yyyy HH:mm")</td>
+                        <td>@m.Category — @m.Formula<br />@m.Duration min · @m.Price.ToString("0.00") €</td>
+                        <td>@m.Count / @m.Capacity<br /><small>In attesa: @m.Waiting</small></td>
+                        <td>@Label(m.Status)</td>
+                        <td>
+                            @if(m.BookingId.HasValue)
+                            {
+                                <a asp-controller="Partite" asp-action="Edit" asp-route-id="@m.BookingId">#@m.BookingId</a>
+                                @if(m.Status=="review")
+                                {
+                                    <form asp-action="Restore" method="post" class="mt-2">
+                                        @Html.AntiForgeryToken()
+                                        <input type="hidden" name="matchId" value="@m.Id" />
+                                        <button type="submit" class="btn btn-sm btn-outline-primary">Verifica e ripristina conferma originale</button>
+                                    </form>
+                                }
+                            }
+                            else if(m.Status=="pending_staff")
+                            {
+                                <form asp-action="Link" method="post" class="d-flex flex-wrap gap-2">
+                                    @Html.AntiForgeryToken()
+                                    <input type="hidden" name="matchId" value="@m.Id" />
+                                    <input type="number" name="bookingId" min="1" required class="form-control form-control-sm" aria-label="ID prenotazione esistente" placeholder="ID prenotazione" />
+                                    <button type="submit" class="btn btn-sm btn-primary">Collega</button>
+                                </form>
+                            }
+                            else { <span>—</span> }
+                            @if((m.Status is "forming" or "pending_staff" or "confirmed" or "review" or "conflict") && m.Start>DateTimeOffset.UtcNow)
+                            {
+                                <details class="mt-2">
+                                    <summary class="text-danger">Annulla proposta Telegram</summary>
+                                    <form asp-action="CancelProposal" method="post" class="mt-2">
+                                        @Html.AntiForgeryToken()
+                                        <input type="hidden" name="matchId" value="@m.Id" />
+                                        <p class="small">Operazione definitiva. I partecipanti saranno avvisati.</p>
+                                        @if(m.BookingId.HasValue)
+                                        {
+                                            <label class="small d-block mb-2">
+                                                <input type="checkbox" name="acknowledgeLinkedBooking" value="true" required />
+                                                Ho compreso che la prenotazione reale rimane invariata e va gestita separatamente.
+                                            </label>
+                                        }
+                                        <button type="submit" class="btn btn-sm btn-danger">Conferma annullamento Telegram</button>
+                                    </form>
+                                </details>
+                            }
+                        </td>
+                    </tr>
+                }
+                </tbody>
+            </table>
+        </div>
+        @if(Model.Matches.Count==0){<p>Nessuna proposta presente.</p>}
+        <small>Visualizzate al massimo 100 proposte, con precedenza alle richieste in attesa dello staff.</small>
+    }
+</div>

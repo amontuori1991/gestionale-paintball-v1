@@ -54,6 +54,24 @@ public class PricingCatalogService
         }
     }
 
+    // Community queries must never initialize or rewrite the live catalog.
+    // Missing configuration uses the same defaults as the booking page.
+    // Invalid persisted configuration fails closed instead of silently publishing fallback prices.
+    public async Task<PricingCatalog> GetReadOnlyCatalogAsync(CancellationToken cancellationToken = default)
+    {
+        var rawValue = await _dbContext.AppSettings.AsNoTracking()
+            .Where(s => s.Key == PricingCatalogSettingKey)
+            .Select(s => s.Value)
+            .FirstOrDefaultAsync(cancellationToken);
+        if (string.IsNullOrWhiteSpace(rawValue)) return BuildDefaultCatalog();
+        var catalog = JsonSerializer.Deserialize<PricingCatalog>(rawValue, JsonOptions)
+            ?? throw new InvalidOperationException("Invalid pricing catalog.");
+        if (catalog.Listini == null || catalog.Entries == null || catalog.Entries.Any(e => e == null)
+            || catalog.Listini.Any(l => l == null))
+            throw new InvalidOperationException("Invalid pricing catalog.");
+        return NormalizeCatalog(catalog);
+    }
+
     public async Task SaveCatalogAsync(PricingCatalog catalog)
     {
         var normalized = NormalizeCatalog(catalog);

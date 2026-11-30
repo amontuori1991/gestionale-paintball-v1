@@ -1,0 +1,91 @@
+name: Telegram Community validation
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  tg02:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: bonus_tests
+          POSTGRES_DB: postgres
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 55439:5432
+        options: >-
+          --health-cmd "pg_isready -U bonus_tests -d postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: Build application and checks
+        run: dotnet build tests/TelegramCommunity.Checks/TelegramCommunity.Checks.csproj --configuration Release
+      - name: Run isolated PostgreSQL checks
+        run: dotnet run --project tests/TelegramCommunity.Checks/TelegramCommunity.Checks.csproj --configuration Release --no-build
+  legacy-regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: bonus_tests
+          POSTGRES_DB: postgres
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 55439:5432
+        options: >-
+          --health-cmd "pg_isready -U bonus_tests -d postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: Install Linux rendering dependencies
+        run: sudo apt-get update && sudo apt-get install -y libfontconfig1 fonts-dejavu-core
+      - name: Regression — BonusPool
+        if: ${{ !cancelled() }}
+        run: dotnet run --project tests/BonusPool.Checks/BonusPool.Checks.csproj --configuration Release
+      - name: Regression — BookingViews
+        if: ${{ !cancelled() }}
+        run: dotnet run --project tests/BookingViews.Checks/BookingViews.Checks.csproj --configuration Release
+      - name: Regression — DisponibilitaCampo
+        if: ${{ !cancelled() }}
+        run: dotnet run --project tests/DisponibilitaCampo.Checks/DisponibilitaCampo.Checks.csproj --configuration Release
+      - name: Regression — EventPlanner
+        if: ${{ !cancelled() }}
+        run: dotnet run --project tests/EventPlanner.Checks/EventPlanner.Checks.csproj --configuration Release
+      - name: Regression — GiftVouchers
+        if: ${{ !cancelled() }}
+        run: dotnet run --project tests/GiftVouchers.Checks/GiftVouchers.Checks.csproj --configuration Release
+      - name: Regression — PhotoAlbums
+        if: ${{ !cancelled() }}
+        run: dotnet run --project tests/PhotoAlbums.Checks/PhotoAlbums.Checks.csproj --configuration Release
+      - name: Regression — StaffAssignment
+        if: ${{ !cancelled() }}
+        run: dotnet run --project tests/StaffAssignment.Checks/StaffAssignment.Checks.csproj --configuration Release
+      - name: Regression — StaffRoster
+        if: ${{ !cancelled() }}
+        run: dotnet run --project tests/StaffRoster.Checks/StaffRoster.Checks.csproj --configuration Release
+      - name: Regression — StaffRotation
+        if: ${{ !cancelled() }}
+        run: dotnet run --project tests/StaffRotation.Checks/StaffRotation.Checks.csproj --configuration Release
+      - name: Regression — Tornei
+        if: ${{ !cancelled() }}
+        run: dotnet run --project tests/Tornei.Checks/Tornei.Checks.csproj --configuration Release -- --postgres
+      - name: Regression — TorneoRegistrations
+        if: ${{ !cancelled() }}
+        run: dotnet run --project tests/TorneoRegistrations.Checks/TorneoRegistrations.Checks.csproj --configuration Release

@@ -10,6 +10,19 @@ using Microsoft.AspNetCore.StaticFiles;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 
+// Dedicated operator command: no web server, worker, seeding or other schema changes.
+if(args.Length>0 && args[0]=="--init-telegram-schema")
+{
+    if(args.Length!=1)
+    {
+        Console.Error.WriteLine("Unexpected Telegram initialization arguments.");
+        Environment.ExitCode=2;
+        return;
+    }
+    Environment.ExitCode=await TelegramSchemaCommand.RunAsync();
+    return;
+}
+
 var builder = WebApplication.CreateBuilder(args);
 
 var port = Environment.GetEnvironmentVariable("PORT") ?? "8080";
@@ -46,6 +59,47 @@ builder.Services.AddDefaultIdentity<ApplicationUser>(options =>
 .AddRoles<IdentityRole>()
 .AddEntityFrameworkStores<ApplicationDbContext>();
 
+builder.Services.Configure<TelegramWebhookSettings>(builder.Configuration.GetSection("Telegram"));
+builder.Services.AddScoped<TelegramWebhookIngress>();
+builder.Services.AddScoped<TelegramAvailabilityService>();
+builder.Services.AddScoped<TelegramProposalService>();
+builder.Services.AddScoped<TelegramPrivateWizard>();
+builder.Services.AddScoped<TelegramParticipationService>();
+builder.Services.AddScoped<TelegramExpiryService>();
+builder.Services.AddScoped<TelegramConfirmationService>();
+builder.Services.AddScoped<TelegramBookingSyncService>();
+builder.Services.AddScoped<TelegramModerationService>();
+builder.Services.AddScoped<TelegramCancellationService>();
+builder.Services.AddScoped<TelegramPrivacyService>();
+builder.Services.AddScoped<TelegramOutboxService>(sp =>
+{
+    // Neon transaction pooling cannot preserve session advisory locks.
+    // Keep the existing application connection unchanged.
+    var direct = builder.Configuration.GetConnectionString("TelegramDirect")
+        ?? throw new InvalidOperationException("Telegram direct connection not configured.");
+    var primary = new Npgsql.NpgsqlConnectionStringBuilder(connectionString);
+    var target = new Npgsql.NpgsqlConnectionStringBuilder(direct);
+    var expectedHost = primary.Host!.Replace("-pooler.", ".", StringComparison.OrdinalIgnoreCase);
+    if (!string.Equals(target.Host, expectedHost, StringComparison.OrdinalIgnoreCase)
+        || target.Host!.Contains("-pooler.", StringComparison.OrdinalIgnoreCase)
+        || !string.Equals(target.Database, primary.Database, StringComparison.Ordinal)
+        || target.Port != primary.Port)
+        throw new InvalidOperationException("Telegram direct connection target mismatch.");
+    target.Pooling = false;
+    var db = new TesseramentoDbContext(new DbContextOptionsBuilder<TesseramentoDbContext>()
+        .UseNpgsql(target.ConnectionString).Options);
+    return new TelegramOutboxService(db, sp.GetRequiredService<ITelegramDelivery>(),
+        sp.GetRequiredService<TimeProvider>(), ownsContext: true);
+});
+builder.Services.AddHttpClient<ITelegramDelivery,TelegramDelivery>(client =>
+{
+    client.Timeout=TimeSpan.FromSeconds(8);
+}).RemoveAllLoggers();
+builder.Services.AddHostedService<TelegramCommunityWorker>();
+builder.Services.AddHttpClient<ITelegramMembership, TelegramMembership>(client =>
+{
+    client.Timeout = TimeSpan.FromSeconds(8);
+}).RemoveAllLoggers();
 builder.Services.AddControllersWithViews();
 builder.Services.AddRazorPages();
 builder.Services.AddMemoryCache();
@@ -152,6 +206,7 @@ app.MapControllerRoute(
     name: "default",
     pattern: "{controller=Dashboard}/{action=Index}/{id?}");
 
+app.MapControllers();
 app.MapRazorPages();
 
 // SEED iniziale ruoli e dati

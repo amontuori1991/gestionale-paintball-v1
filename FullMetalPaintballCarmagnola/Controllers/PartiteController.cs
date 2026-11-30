@@ -313,8 +313,17 @@ namespace Full_Metal_Paintball_Carmagnola.Controllers
             if (!partita.Caccia)
                 partita.CacciaDoppia = false;
 
-            _dbContext.Add(partita);
-
+            await using var bookingTransaction = await _dbContext.Database.BeginTransactionAsync();
+            await BookingSlotGuard.LockAsync(_dbContext);
+            var slotError = await BookingSlotGuard.CheckAsync(_dbContext, partita.Data, partita.OraInizio, partita.Durata);
+            if (slotError != null)
+            {
+                await bookingTransaction.RollbackAsync();
+                await bookingTransaction.DisposeAsync();
+                ModelState.AddModelError(nameof(Partita.OraInizio), slotError);
+                await PopulateListinoOptionsAsync(partita.Listino);
+                return View(partita);
+            }
             // INSERIMENTO AUTOMATICO PER PARTITE INFRASETTIMANALI
             var data = partita.Data; // è già UTC alla mezzanotte
             if (data.DayOfWeek != DayOfWeek.Saturday && data.DayOfWeek != DayOfWeek.Sunday)
@@ -348,7 +357,10 @@ namespace Full_Metal_Paintball_Carmagnola.Controllers
                 }
             }
 
+            _dbContext.Add(partita);
             await _dbContext.SaveChangesAsync();
+            await bookingTransaction.CommitAsync();
+            await bookingTransaction.DisposeAsync();
 
             string oraFormattata = $"{(int)partita.OraInizio.TotalHours:D2}:{partita.OraInizio.Minutes:D2}";
             var subject = $"NUOVA PARTITA: {partita.Data:dd/MM/yyyy} - {oraFormattata}";
@@ -418,8 +430,24 @@ namespace Full_Metal_Paintball_Carmagnola.Controllers
             if (!partita.Caccia)
                 partita.CacciaDoppia = false;
             partita.Listino = await ResolveValidListinoIdAsync(partita.Listino);
+            await using var bookingTransaction = await _dbContext.Database.BeginTransactionAsync();
+            await BookingSlotGuard.LockAsync(_dbContext);
             var existingPartita = await _dbContext.Partite.FindAsync(id);
             if (existingPartita == null) return NotFound();
+            var changesSlot = existingPartita.Data.Date != partita.Data.Date ||
+                existingPartita.OraInizio != partita.OraInizio || existingPartita.Durata != partita.Durata;
+            if (changesSlot && !existingPartita.IsDeleted)
+            {
+                var slotError = await BookingSlotGuard.CheckAsync(_dbContext, partita.Data, partita.OraInizio, partita.Durata, id);
+                if (slotError != null)
+                {
+                    await bookingTransaction.RollbackAsync();
+                await bookingTransaction.DisposeAsync();
+                    ModelState.AddModelError(nameof(Partita.OraInizio), slotError);
+                    await PopulateListinoOptionsAsync(partita.Listino);
+                    return View(partita);
+                }
+            }
 
             // 👇 forza UTC anche qui
             existingPartita.Data = DateTime.SpecifyKind(partita.Data.Date, DateTimeKind.Utc);
@@ -447,6 +475,7 @@ namespace Full_Metal_Paintball_Carmagnola.Controllers
             try
             {
                 await _dbContext.SaveChangesAsync();
+                await bookingTransaction.CommitAsync();
             }
             catch (DbUpdateConcurrencyException)
             {
@@ -768,7 +797,7 @@ namespace Full_Metal_Paintball_Carmagnola.Controllers
                 partita.Caparra = 0;
                 partita.CaparraConfermata = false;
                 partita.MetodoPagamentoCaparra = null;
-                _dbContext.Partite.Update(partita);
+                // Entity is tracked: update only changed deposit properties, never stale slot fields.
                 await _dbContext.SaveChangesAsync();
                 return Json(new { success = true, message = "Caparra cancellata con successo." });
             }

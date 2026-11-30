@@ -1,0 +1,1 @@
+Bounded expiry service, not scheduled or enabled yet. Under 8 at T-24h expires; 8+ pending staff preserved until start, when unconfirmed proposals expire. Confirmed bookings untouched. Atomic status/audit/outbox, SKIP LOCKED, deduped community and participant notices, staff notice when pending. TG07B must implement delivery and periodic invocation with feature gate.
