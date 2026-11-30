@@ -1,0 +1,34 @@
+name: Telegram Community validation
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  tg02:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: bonus_tests
+          POSTGRES_DB: postgres
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 55439:5432
+        options: >-
+          --health-cmd "pg_isready -U bonus_tests -d postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: Build application and checks
+        run: dotnet build tests/TelegramCommunity.Checks/TelegramCommunity.Checks.csproj --configuration Release
+      - name: Run isolated PostgreSQL checks
+        run: dotnet run --project tests/TelegramCommunity.Checks/TelegramCommunity.Checks.csproj --configuration Release --no-build
