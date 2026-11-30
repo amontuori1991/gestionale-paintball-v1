@@ -108,6 +108,7 @@ try
     await TelegramPrivacyChecks.Run(db, conn);
     await TelegramCancellationChecks.Run(db, conn);
     await BookingSlotIntegrationChecks.Run(options);
+    await BookingControllerChecks.Run(options);
     Console.WriteLine("PASS TG02: schema replay, isolation, weekend/category/deadline, duplicate/quantity/capacity guards, concurrent capacity, withdrawal and notification/update dedupe.");
 }
 finally
