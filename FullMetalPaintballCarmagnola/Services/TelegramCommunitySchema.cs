@@ -148,6 +148,7 @@ public static class TelegramCommunitySchema
             event_type text NOT NULL,
             created_at timestamptz NOT NULL DEFAULT now()
         );
+        ALTER TABLE telegram_community.audit_log ADD COLUMN IF NOT EXISTS staff_actor text;
         -- TG05: one persistent wizard per Telegram user.
         CREATE TABLE IF NOT EXISTS telegram_community.proposal_drafts (
             telegram_user_id bigint PRIMARY KEY REFERENCES telegram_community.users(telegram_user_id),
