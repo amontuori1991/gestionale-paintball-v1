@@ -10,6 +10,19 @@ using Microsoft.AspNetCore.StaticFiles;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 
+// Dedicated operator command: no web server, worker, seeding or other schema changes.
+if(args.Length>0 && args[0]=="--init-telegram-schema")
+{
+    if(args.Length!=1)
+    {
+        Console.Error.WriteLine("Unexpected Telegram initialization arguments.");
+        Environment.ExitCode=2;
+        return;
+    }
+    Environment.ExitCode=await TelegramSchemaCommand.RunAsync();
+    return;
+}
+
 var builder = WebApplication.CreateBuilder(args);
 
 var port = Environment.GetEnvironmentVariable("PORT") ?? "8080";

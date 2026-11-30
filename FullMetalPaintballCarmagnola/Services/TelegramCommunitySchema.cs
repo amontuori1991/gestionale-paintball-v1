@@ -4,13 +4,36 @@ using Npgsql;
 
 namespace Full_Metal_Paintball_Carmagnola.Services;
 
-// TG02: intentionally not called by Program.cs. Activation requires a separate reviewed change.
+// Explicit initialization only, never on a normal web startup.
 public static class TelegramCommunitySchema
 {
+    public const int CurrentVersion=1;
+
     public static async Task EnsureAsync(TesseramentoDbContext db, CancellationToken cancellationToken = default)
     {
         await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
+        await db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock(714620021)", cancellationToken);
+        await db.Database.ExecuteSqlRawAsync("""
+            CREATE SCHEMA IF NOT EXISTS telegram_community;
+            CREATE TABLE IF NOT EXISTS telegram_community.schema_version (
+                singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+                version integer NOT NULL CHECK (version>0),
+                installed_at timestamptz NOT NULL DEFAULT now()
+            );
+            """, cancellationToken);
+        var conn=(NpgsqlConnection)db.Database.GetDbConnection();
+        await using(var check=new NpgsqlCommand("SELECT version FROM telegram_community.schema_version WHERE singleton",conn,
+            (NpgsqlTransaction)Microsoft.EntityFrameworkCore.Storage.DbContextTransactionExtensions.GetDbTransaction(tx)))
+        {
+            var existing=await check.ExecuteScalarAsync(cancellationToken);
+            if(existing is int version && version!=CurrentVersion)
+                throw new InvalidOperationException("Unsupported Telegram schema version.");
+        }
         await db.Database.ExecuteSqlRawAsync(Sql, cancellationToken);
+        await db.Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO telegram_community.schema_version(singleton,version) VALUES (true,{CurrentVersion})
+            ON CONFLICT(singleton) DO NOTHING
+            """,cancellationToken);
         await tx.CommitAsync(cancellationToken);
     }
 
@@ -35,15 +58,16 @@ public static class TelegramCommunitySchema
                    AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='telegram_community' AND table_name='participants' AND column_name='revision')
                    AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='telegram_community' AND table_name='matches' AND column_name='booking_checked_at')
                 """,conn);
-            return (bool)(await check.ExecuteScalarAsync(ct))!;
+            if(!(bool)(await check.ExecuteScalarAsync(ct))!)return false;
+            await using var marker=new NpgsqlCommand("SELECT to_regclass('telegram_community.schema_version') IS NOT NULL",conn);
+            if(!(bool)(await marker.ExecuteScalarAsync(ct))!)return false;
+            await using var version=new NpgsqlCommand("SELECT version FROM telegram_community.schema_version WHERE singleton",conn);
+            return await version.ExecuteScalarAsync(ct) is int installed && installed==CurrentVersion;
         }
         finally{await db.Database.CloseConnectionAsync();}
     }
 
     private const string Sql = """
-        SELECT pg_advisory_xact_lock(714620021);
-        CREATE SCHEMA IF NOT EXISTS telegram_community;
-
         CREATE TABLE IF NOT EXISTS telegram_community.users (
             telegram_user_id bigint PRIMARY KEY CHECK (telegram_user_id > 0),
             created_at timestamptz NOT NULL DEFAULT now(),

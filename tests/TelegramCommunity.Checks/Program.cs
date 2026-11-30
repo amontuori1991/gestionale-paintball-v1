@@ -16,8 +16,32 @@ try
     var cs = new NpgsqlConnectionStringBuilder(adminCs) { Database = name }.ConnectionString;
     var options = new DbContextOptionsBuilder<TesseramentoDbContext>().UseNpgsql(cs).Options;
     await using var db = new TesseramentoDbContext(options);
-    await TelegramCommunitySchema.EnsureAsync(db);
-    await TelegramCommunitySchema.EnsureAsync(db);
+    if(await TelegramCommunitySchema.IsAvailableAsync(db))throw new Exception("Fresh database unexpectedly ready");
+    // Run the real initialization command with a disposable DB, restoring process environment afterwards.
+    var env=new Dictionary<string,string?>{
+        ["ConnectionStrings__DefaultConnection"]=cs,
+        ["Telegram__SchemaTargetDatabase"]=name,
+        ["Telegram__SchemaInitializeConsent"]="INITIALIZE_TELEGRAM_SCHEMA",
+        ["Telegram__Enabled"]="false",
+        ["Telegram__DeliveryEnabled"]="false"};
+    var previous=env.Keys.ToDictionary(k=>k,k=>Environment.GetEnvironmentVariable(k));
+    try
+    {
+        foreach(var pair in env)Environment.SetEnvironmentVariable(pair.Key,pair.Value);
+        Environment.SetEnvironmentVariable("Telegram__SchemaTargetDatabase","wrong_database");
+        if(await TelegramSchemaCommand.RunAsync()!=2)throw new Exception("Wrong target accepted");
+        Environment.SetEnvironmentVariable("Telegram__SchemaTargetDatabase",name);
+        Environment.SetEnvironmentVariable("Telegram__Enabled","true");
+        if(await TelegramSchemaCommand.RunAsync()!=2)throw new Exception("Enabled bot initialization accepted");
+        Environment.SetEnvironmentVariable("Telegram__Enabled","false");
+        if(await TelegramCommunitySchema.IsAvailableAsync(db))throw new Exception("Rejected command created schema");
+        if(await TelegramSchemaCommand.RunAsync()!=0)throw new Exception("Explicit initialization failed");
+        if(await TelegramSchemaCommand.RunAsync()!=0)throw new Exception("Initialization replay failed");
+    }
+    finally
+    {
+        foreach(var pair in previous)Environment.SetEnvironmentVariable(pair.Key,pair.Value);
+    }
     await using var conn = new NpgsqlConnection(cs);
     await conn.OpenAsync();
 
@@ -92,6 +116,17 @@ try
     await TelegramCommunitySchema.EnsureAsync(db);
     That(await Count("SELECT count(*) FROM telegram_community.matches") == 2,"Schema replay lost records");
     That(await Count("SELECT count(*) FROM information_schema.tables WHERE table_schema='public'") == 0,"Unexpected public schema change");
+    That(await Count("SELECT version FROM telegram_community.schema_version WHERE singleton")==TelegramCommunitySchema.CurrentVersion,"Version recorded");
+    await Exec("UPDATE telegram_community.schema_version SET version=999");
+    That(!await TelegramCommunitySchema.IsAvailableAsync(db),"Future schema not accepted");
+    bool refused=false;
+    try{await TelegramCommunitySchema.EnsureAsync(db);}
+    catch(InvalidOperationException){refused=true;}
+    That(refused,"Unsupported schema not overwritten");
+    That(await Count("SELECT version FROM telegram_community.schema_version WHERE singleton")==999,"Version preserved");
+    await Exec("UPDATE telegram_community.schema_version SET version=1");
+    That(await TelegramCommunitySchema.IsAvailableAsync(db),"Supported version ready");
+    Console.WriteLine("PASS TG11H3: explicit guarded initialization, idempotency, schema version and unsupported-version refusal.");
     await TelegramIngressChecks.Run(db, conn);
     await TelegramAvailabilityChecks.Run(db, conn);
     await TelegramProposalChecks.Run(db, conn);
