@@ -59,9 +59,10 @@ public sealed class TelegramBookingSyncService(TesseramentoDbContext db,TimeProv
                     while(await r.ReadAsync(ct))recipients.Add(r.GetInt64(0));
                 }
                 var payload=JsonSerializer.Serialize(new{matchId=row.Id,status=next});
+                var transition=Guid.NewGuid();
                 foreach(var chat in recipients.Distinct())
                 {
-                    var key=$"{kind}:{row.Id:N}:{chat}";
+                    var key=$"{kind}:{row.Id:N}:{transition:N}:{chat}";
                     await db.Database.ExecuteSqlInterpolatedAsync($"""
                         INSERT INTO telegram_community.notifications(id,match_id,chat_id,dedupe_key,kind,payload)
                         VALUES ({Guid.NewGuid()},{row.Id},{chat},{key},{kind},CAST({payload} AS jsonb))
@@ -73,5 +74,52 @@ public sealed class TelegramBookingSyncService(TesseramentoDbContext db,TimeProv
         }
         await tx.CommitAsync(ct);
         return changed;
+    }
+
+    // Resolves only after the original agreed booking has been restored.
+    // Changed conditions require a fresh agreement, not a silent rewrite.
+    public async Task<string> RestoreAsync(Guid match,string actor,long communityChat,long staffChat,CancellationToken ct=default)
+    {
+        if(match==Guid.Empty||string.IsNullOrWhiteSpace(actor)||actor.Length>200||communityChat>=0||staffChat>=0||communityChat==staffChat)return "invalid";
+        var now=clock.GetUtcNow();
+        await using var tx=await db.Database.BeginTransactionAsync(ct);
+        await BookingSlotGuard.LockAsync(db,ct);
+        var conn=(NpgsqlConnection)db.Database.GetDbConnection();
+        var tr=(NpgsqlTransaction)tx.GetDbTransaction();
+        int booking,count,duration;string category,code;short listino;DateTimeOffset start;
+        await using(var cmd=new NpgsqlCommand("""
+            SELECT booking_id,category,pricing_code,listino_id,active_count,duration_minutes,starts_at
+            FROM telegram_community.matches WHERE id=@m AND status='confirmed' AND booking_review_required FOR UPDATE
+            """,conn,tr))
+        {
+            cmd.Parameters.AddWithValue("m",match);
+            await using var r=await cmd.ExecuteReaderAsync(ct);
+            if(!await r.ReadAsync(ct))return "not_in_review";
+            booking=r.GetInt32(0);category=r.GetString(1);code=r.GetString(2);listino=r.GetInt16(3);count=r.GetInt32(4);duration=r.GetInt32(5);start=new(r.GetDateTime(6));
+        }
+        var p=await db.Partite.AsNoTracking().SingleOrDefaultAsync(x=>x.Id==booking,ct);
+        if(start<=now||NextState(p,category,code,listino,count,duration,start,now)!=null)return "original_not_restored";
+        if(await BookingSlotGuard.CheckAsync(db,p!.Data,p.OraInizio,p.Durata,booking,ct)!=null)return "booking_conflict";
+        await db.Database.ExecuteSqlInterpolatedAsync($"UPDATE telegram_community.matches SET booking_review_required=false,updated_at={now},booking_checked_at={now} WHERE id={match}",ct);
+        await db.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO telegram_community.audit_log(match_id,event_type,staff_actor) VALUES ({match},'staff_restored_booking',{actor})",ct);
+        var recipients=new List<long>{communityChat,staffChat};
+        await using(var cmd=new NpgsqlCommand("SELECT telegram_user_id FROM telegram_community.participants WHERE match_id=@m AND state IN ('active','waiting')",conn,tr))
+        {
+            cmd.Parameters.AddWithValue("m",match);
+            await using var r=await cmd.ExecuteReaderAsync(ct);
+            while(await r.ReadAsync(ct))recipients.Add(r.GetInt64(0));
+        }
+        var revision=Guid.NewGuid();
+        var payload=JsonSerializer.Serialize(new{matchId=match,status="confirmed"});
+        foreach(var chat in recipients.Distinct())
+        {
+            var key=$"restored:{match:N}:{revision:N}:{chat}";
+            await db.Database.ExecuteSqlInterpolatedAsync($"""
+                INSERT INTO telegram_community.notifications(id,match_id,chat_id,dedupe_key,kind,payload)
+                VALUES ({Guid.NewGuid()},{match},{chat},{key},'proposal_confirmed',CAST({payload} AS jsonb))
+                """,ct);
+        }
+        await tx.CommitAsync(ct);
+        return "restored";
     }
 }

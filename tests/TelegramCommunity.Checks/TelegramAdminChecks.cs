@@ -9,8 +9,11 @@ internal static class TelegramAdminChecks
         var type=typeof(TelegramAdminController);
         if(type.GetCustomAttribute<AuthorizeAttribute>()?.Roles!="Admin")throw new Exception("Admin role required");
         if(type.GetCustomAttribute<AllowAnonymousAttribute>()!=null)throw new Exception("Anonymous access");
-        var link=type.GetMethod("Link")!;
+        foreach(var name in new[]{"Link","Restore"})
+        {
+        var link=type.GetMethod(name)!;
         if(link.GetCustomAttribute<HttpPostAttribute>()==null||link.GetCustomAttribute<ValidateAntiForgeryTokenAttribute>()==null||link.GetCustomAttribute<AllowAnonymousAttribute>()!=null)throw new Exception("Link authorization");
+        }
         Console.WriteLine("PASS TG09A: Admin controller role and POST antiforgery metadata.");
     }
 }

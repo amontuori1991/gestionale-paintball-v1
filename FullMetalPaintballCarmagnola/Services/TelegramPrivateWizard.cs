@@ -202,13 +202,13 @@ public sealed class TelegramPrivateWizard(TesseramentoDbContext db, TelegramProp
             var mine=action is "mine" or "join_m";
             var page=int.TryParse(input.Value,out var parsed)?Math.Clamp(parsed,0,100):0;
             var sql=mine?"""
-                SELECT m.id,m.category,m.starts_at,m.active_count,m.capacity
+                SELECT m.id,m.category,m.starts_at,m.active_count,m.capacity,m.booking_review_required
                 FROM telegram_community.matches m JOIN telegram_community.participants p ON p.match_id=m.id
                 WHERE p.telegram_user_id=@u AND p.state IN ('active','waiting') AND m.starts_at>@now
                 AND m.status IN ('forming','pending_staff','confirmed')
                 ORDER BY m.starts_at,m.id LIMIT 9 OFFSET @offset
                 """:"""
-                SELECT m.id,m.category,m.starts_at,m.active_count,m.capacity
+                SELECT m.id,m.category,m.starts_at,m.active_count,m.capacity,m.booking_review_required
                 FROM telegram_community.matches m
                 WHERE m.status IN ('forming','pending_staff') AND m.deadline_at>@now
                 ORDER BY m.starts_at,m.id LIMIT 9 OFFSET @offset
@@ -220,7 +220,7 @@ public sealed class TelegramPrivateWizard(TesseramentoDbContext db, TelegramProp
             {
                 if(n++==8){more=true;break;}
                 var when=TimeZoneInfo.ConvertTime(new DateTimeOffset(r.GetDateTime(2)),TelegramAvailabilityService.RomeZone);
-                rows.Add([new($"{r.GetString(1)} {when:dd/MM HH:mm} — {r.GetInt32(3)}/{r.GetInt32(4)}",Button(r.GetGuid(0),"v"))]);
+                rows.Add([new($"{r.GetString(1)} {when:dd/MM HH:mm} — {r.GetInt32(3)}/{r.GetInt32(4)}{(r.GetBoolean(5)?" · Verifica staff":"")}",Button(r.GetGuid(0),"v"))]);
             }
             var nav=mine?"m":"b";
             if(page>0)rows.Add([new("◀ Precedenti",Button(Guid.Empty,nav,(page-1).ToString()))]);
@@ -228,7 +228,7 @@ public sealed class TelegramPrivateWizard(TesseramentoDbContext db, TelegramProp
             return (n==0?"Nessuna partita disponibile.":mine?"Le tue partite":"Proposte disponibili — non sono prenotazioni confermate.",rows);
         }
         await using(var cmd=Command("""
-            SELECT m.category,m.pricing_code,m.starts_at,m.duration_minutes,m.price_per_player,m.active_count,m.capacity,m.status,m.deadline_at,
+            SELECT m.category,m.pricing_code,m.starts_at,m.duration_minutes,m.price_per_player,m.active_count,m.capacity,CASE WHEN m.status='confirmed' AND m.booking_review_required THEN 'review' ELSE m.status END,m.deadline_at,
                 COALESCE(p.state,''),COALESCE(p.quantity,0),COALESCE(p.revision,0)
             FROM telegram_community.matches m LEFT JOIN telegram_community.participants p ON p.match_id=m.id AND p.telegram_user_id=@u
             WHERE m.id=@m
@@ -238,8 +238,9 @@ public sealed class TelegramPrivateWizard(TesseramentoDbContext db, TelegramProp
             if(!await r.ReadAsync(ct))return ("Proposta non trovata.",rows);
             var when=TimeZoneInfo.ConvertTime(new DateTimeOffset(r.GetDateTime(2)),TelegramAvailabilityService.RomeZone);
             var status=r.GetString(7);var state=r.GetString(9);var quantity=r.GetInt32(10);var version=r.GetInt64(11).ToString(CultureInfo.InvariantCulture);
-            var label=status switch {"forming"=>"In formazione","pending_staff"=>"In attesa staff","confirmed"=>"Confermata","expired"=>"Scaduta","cancelled"=>"Annullata",_=>status};
+            var label=status switch {"forming"=>"In formazione","pending_staff"=>"In attesa staff","confirmed"=>"Confermata","expired"=>"Scaduta","cancelled"=>"Annullata","review"=>"Conferma sospesa: contatta lo staff","completed"=>"Conclusa",_=>status};
             var text=$"{r.GetString(0)} — {r.GetString(1)}\n{when:dd/MM/yyyy HH:mm} — {r.GetInt32(3)} min\n{r.GetDecimal(4).ToString("0.00",Italian)} € a persona\nGiocatori: {r.GetInt32(5)}/{r.GetInt32(6)}\n{label}";
+            if(status=="review")text="La prenotazione è stata modificata. Orario e condizioni precedenti non sono confermati. Contatta lo staff.";
             if(state is "active" or "waiting")text+=$"\nIl tuo gruppo: {quantity} ({(state=="active"?"aderente":"lista d'attesa")})";
             var id=input.Revision!.Value;
             if(status is "forming" or "pending_staff")

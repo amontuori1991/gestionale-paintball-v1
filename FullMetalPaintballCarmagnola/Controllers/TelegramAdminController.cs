@@ -11,7 +11,7 @@ namespace Full_Metal_Paintball_Carmagnola.Controllers;
 
 [Authorize(Roles = "Admin")]
 public sealed class TelegramAdminController(TesseramentoDbContext db,TelegramConfirmationService confirmation,
-    IOptions<TelegramWebhookSettings> options):Controller
+    IOptions<TelegramWebhookSettings> options,TelegramBookingSyncService sync):Controller
 {
     [HttpGet]
     public async Task<IActionResult> Index(CancellationToken ct)
@@ -61,6 +61,19 @@ public sealed class TelegramAdminController(TesseramentoDbContext db,TelegramCon
             "booking_already_linked" or "already_linked"=>"Prenotazione o proposta già associata.",
             _=>"Operazione non consentita nello stato attuale."
         };
+        return RedirectToAction(nameof(Index));
+    }
+
+    [HttpPost]
+    [ValidateAntiForgeryToken]
+    public async Task<IActionResult> Restore(Guid matchId,CancellationToken ct)
+    {
+        var settings=options.Value;
+        if(!settings.IsReady)return NotFound();
+        var actor=User.FindFirstValue(ClaimTypes.NameIdentifier);
+        if(string.IsNullOrWhiteSpace(actor))return Forbid();
+        var result=await sync.RestoreAsync(matchId,actor,settings.CommunityChatId,settings.StaffChatId,ct);
+        TempData["TelegramAdminMessage"]=result=="restored"?"Conferma ripristinata. Notifiche accodate.":"Ripristino non consentito: verifica che la prenotazione coincida con le condizioni originali e sia ancora futura.";
         return RedirectToAction(nameof(Index));
     }
 }
