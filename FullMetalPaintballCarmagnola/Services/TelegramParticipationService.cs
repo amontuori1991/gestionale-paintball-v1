@@ -11,7 +11,7 @@ public sealed class TelegramParticipationService(TesseramentoDbContext db, TimeP
 {
     // All participating writers serialize on the match row. No real booking is created.
     public async Task<TelegramParticipationResult> ApplyAsync(long user, Guid match, int? quantity,
-        long communityChat, long staffChat, CancellationToken ct=default, bool useExistingTransaction=false)
+        long communityChat, long staffChat, CancellationToken ct=default, bool useExistingTransaction=false, long? expectedRevision=null)
     {
         if(user<=0 || match==Guid.Empty || quantity is <1 or >16 || communityChat>=0 || staffChat>=0 || communityChat==staffChat)
             return new("invalid");
@@ -41,10 +41,11 @@ public sealed class TelegramParticipationService(TesseramentoDbContext db, TimeP
         if(status is not ("forming" or "pending_staff")) return new("closed",count,status);
         if(clock.GetUtcNow()>=start) return new("closed",count,status);
         if(quantity!=null && clock.GetUtcNow()>=deadline) return new("deadline",count,status);
-        string? previous=null; int oldQuantity=0;
-        await using(var cmd=Command("SELECT state,quantity FROM telegram_community.participants WHERE match_id=@m AND telegram_user_id=@u",("m",match),("u",user)))
+        string? previous=null; int oldQuantity=0; long revision=0;
+        await using(var cmd=Command("SELECT state,quantity,revision FROM telegram_community.participants WHERE match_id=@m AND telegram_user_id=@u",("m",match),("u",user)))
         await using(var r=await cmd.ExecuteReaderAsync(ct))
-            if(await r.ReadAsync(ct)){previous=r.GetString(0);oldQuantity=r.GetInt32(1);}
+            if(await r.ReadAsync(ct)){previous=r.GetString(0);oldQuantity=r.GetInt32(1);revision=r.GetInt64(2);}
+        if(expectedRevision.HasValue && expectedRevision.Value!=revision) return new("stale",count,status);
         if(quantity==null && previous is null or "withdrawn") return new("unchanged",count,status);
         if(quantity!=null && previous is "active" or "waiting" && quantity==oldQuantity) return new(previous,count,status);
         if(quantity!=null)

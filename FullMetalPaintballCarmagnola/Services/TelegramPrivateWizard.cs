@@ -176,16 +176,21 @@ public sealed class TelegramPrivateWizard(TesseramentoDbContext db, TelegramProp
         {
             if(participation==null || input.Revision==null) return ("Funzione non disponibile.",rows);
             int? quantity=null;
+            var fields=(input.Value??"").Split(',');
+            long expected;
+            if(fields.Length!=2 || !long.TryParse(fields[0],NumberStyles.None,CultureInfo.InvariantCulture,out expected) || expected<0)
+                return ("Pulsante non più valido. Apri /partite o /miepartite.",rows);
             if(action=="join_q")
             {
-                if(!int.TryParse(input.Value,out var n)||n is <1 or >16) return ("Quantità non valida.",rows);
+                if(!int.TryParse(fields[1],out var n)||n is <1 or >16) return ("Quantità non valida.",rows);
                 quantity=n;
             }
-            var result=await participation.ApplyAsync(input.UserId,input.Revision.Value,quantity,settings.CommunityChatId,settings.StaffChatId,ct,true);
+            else if(fields[1]!="0") return ("Pulsante non valido.",rows);
+            var result=await participation.ApplyAsync(input.UserId,input.Revision.Value,quantity,settings.CommunityChatId,settings.StaffChatId,ct,true,expected);
             notice=result.Code switch
             {
                 "active"=>"Adesione registrata.", "waiting"=>"Gruppo in lista d'attesa.", "withdrawn"=>"Rinuncia registrata.",
-                "unchanged"=>"Nessuna modifica.", "overlap"=>"Hai già una partecipazione in un orario sovrapposto.",
+                "stale"=>"Questo pulsante è superato. Usa la schermata aggiornata.", "unchanged"=>"Nessuna modifica.", "overlap"=>"Hai già una partecipazione in un orario sovrapposto.",
                 "increase_unavailable"=>"Non ci sono posti per aumentare il gruppo; mantieni i posti già assegnati.",
                 "deadline"=>"Termine adesioni raggiunto.", "closed"=>"Modifica non consentita. Contatta lo staff.",
                 _=>"Operazione non disponibile."
@@ -224,7 +229,7 @@ public sealed class TelegramPrivateWizard(TesseramentoDbContext db, TelegramProp
         }
         await using(var cmd=Command("""
             SELECT m.category,m.pricing_code,m.starts_at,m.duration_minutes,m.price_per_player,m.active_count,m.capacity,m.status,m.deadline_at,
-                COALESCE(p.state,''),COALESCE(p.quantity,0)
+                COALESCE(p.state,''),COALESCE(p.quantity,0),COALESCE(p.revision,0)
             FROM telegram_community.matches m LEFT JOIN telegram_community.participants p ON p.match_id=m.id AND p.telegram_user_id=@u
             WHERE m.id=@m
             """))
@@ -232,7 +237,7 @@ public sealed class TelegramPrivateWizard(TesseramentoDbContext db, TelegramProp
         {
             if(!await r.ReadAsync(ct))return ("Proposta non trovata.",rows);
             var when=TimeZoneInfo.ConvertTime(new DateTimeOffset(r.GetDateTime(2)),TelegramAvailabilityService.RomeZone);
-            var status=r.GetString(7);var state=r.GetString(9);var quantity=r.GetInt32(10);
+            var status=r.GetString(7);var state=r.GetString(9);var quantity=r.GetInt32(10);var version=r.GetInt64(11).ToString(CultureInfo.InvariantCulture);
             var label=status switch {"forming"=>"In formazione","pending_staff"=>"In attesa staff","confirmed"=>"Confermata","expired"=>"Scaduta","cancelled"=>"Annullata",_=>status};
             var text=$"{r.GetString(0)} — {r.GetString(1)}\n{when:dd/MM/yyyy HH:mm} — {r.GetInt32(3)} min\n{r.GetDecimal(4).ToString("0.00",Italian)} € a persona\nGiocatori: {r.GetInt32(5)}/{r.GetInt32(6)}\n{label}";
             if(state is "active" or "waiting")text+=$"\nIl tuo gruppo: {quantity} ({(state=="active"?"aderente":"lista d'attesa")})";
@@ -242,9 +247,9 @@ public sealed class TelegramPrivateWizard(TesseramentoDbContext db, TelegramProp
                 if(clock.GetUtcNow()<new DateTimeOffset(r.GetDateTime(8)))
                 {
                     text+="\nScegli il numero TOTALE dei tuoi giocatori.";
-                    for(int i=1;i<=16;i+=4)rows.Add(Enumerable.Range(i,4).Select(n=>new TelegramWizardButton(n.ToString(),Button(id,"q",n.ToString()))).ToArray());
+                    for(int i=1;i<=16;i+=4)rows.Add(Enumerable.Range(i,4).Select(n=>new TelegramWizardButton(n.ToString(),Button(id,"q",version+","+n.ToString(CultureInfo.InvariantCulture)))).ToArray());
                 }
-                if((state is "active" or "waiting")&&clock.GetUtcNow()<new DateTimeOffset(r.GetDateTime(2)))rows.Add([new("Rinuncia al gruppo",Button(id,"x"))]);
+                if((state is "active" or "waiting")&&clock.GetUtcNow()<new DateTimeOffset(r.GetDateTime(2)))rows.Add([new("Rinuncia al gruppo",Button(id,"x",version+",0"))]);
             }
             rows.Add([new("Torna alle partite",Button(Guid.Empty,"b","0"))]);
             return (string.IsNullOrEmpty(notice)?text:notice+"\n\n"+text,rows);

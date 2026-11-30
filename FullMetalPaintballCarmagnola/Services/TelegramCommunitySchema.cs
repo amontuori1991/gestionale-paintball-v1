@@ -63,6 +63,22 @@ public static class TelegramCommunitySchema
             updated_at timestamptz NOT NULL DEFAULT now(),
             PRIMARY KEY (match_id, telegram_user_id)
         );
+        ALTER TABLE telegram_community.participants ADD COLUMN IF NOT EXISTS revision bigint NOT NULL DEFAULT 1;
+        CREATE OR REPLACE FUNCTION telegram_community.bump_participant_revision()
+        RETURNS trigger LANGUAGE plpgsql AS $revision$
+        BEGIN
+            IF NEW.state IS DISTINCT FROM OLD.state OR NEW.quantity IS DISTINCT FROM OLD.quantity THEN
+                NEW.revision := OLD.revision + 1;
+            ELSE
+                NEW.revision := OLD.revision;
+            END IF;
+            RETURN NEW;
+        END;
+        $revision$;
+        DROP TRIGGER IF EXISTS participants_revision ON telegram_community.participants;
+        CREATE TRIGGER participants_revision BEFORE UPDATE ON telegram_community.participants
+            FOR EACH ROW EXECUTE FUNCTION telegram_community.bump_participant_revision();
+
         CREATE INDEX IF NOT EXISTS participants_queue_idx
             ON telegram_community.participants(match_id, state, created_at, telegram_user_id);
 
