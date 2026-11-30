@@ -1,0 +1,138 @@
+using Full_Metal_Paintball_Carmagnola.Models;
+using Microsoft.EntityFrameworkCore;
+
+namespace Full_Metal_Paintball_Carmagnola.Services;
+
+// TG02: intentionally not called by Program.cs. Activation requires a separate reviewed change.
+public static class TelegramCommunitySchema
+{
+    public static async Task EnsureAsync(TesseramentoDbContext db, CancellationToken cancellationToken = default)
+    {
+        await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
+        await db.Database.ExecuteSqlRawAsync(Sql, cancellationToken);
+        await tx.CommitAsync(cancellationToken);
+    }
+
+    private const string Sql = """
+        SELECT pg_advisory_xact_lock(714620021);
+        CREATE SCHEMA IF NOT EXISTS telegram_community;
+
+        CREATE TABLE IF NOT EXISTS telegram_community.users (
+            telegram_user_id bigint PRIMARY KEY CHECK (telegram_user_id > 0),
+            created_at timestamptz NOT NULL DEFAULT now(),
+            blocked boolean NOT NULL DEFAULT false
+        );
+
+        CREATE TABLE IF NOT EXISTS telegram_community.matches (
+            id uuid PRIMARY KEY,
+            organizer_id bigint NOT NULL REFERENCES telegram_community.users(telegram_user_id),
+            category text NOT NULL CHECK (category IN ('Adulti', 'Kids')),
+            pricing_code text NOT NULL CHECK (length(pricing_code) BETWEEN 1 AND 100),
+            listino_id smallint NOT NULL CHECK (listino_id > 0),
+            price_per_player numeric(10,2) NOT NULL CHECK (price_per_player >= 0),
+            starts_at timestamptz NOT NULL,
+            duration_minutes integer NOT NULL CHECK (duration_minutes >= 60),
+            deadline_at timestamptz NOT NULL,
+            capacity integer NOT NULL DEFAULT 16 CHECK (capacity >= 8),
+            active_count integer NOT NULL DEFAULT 0,
+            status text NOT NULL DEFAULT 'forming' CHECK
+                (status IN ('forming','pending_staff','confirmed','expired','cancelled','completed','conflict')),
+            booking_id integer UNIQUE,
+            community_message_id bigint,
+            created_at timestamptz NOT NULL DEFAULT now(),
+            updated_at timestamptz NOT NULL DEFAULT now(),
+            CHECK (extract(isodow FROM starts_at AT TIME ZONE 'Europe/Rome') IN (6,7)),
+            CHECK (deadline_at = starts_at - interval '24 hours'),
+            CHECK (active_count BETWEEN 0 AND capacity),
+            CHECK (status NOT IN ('confirmed','completed') OR booking_id IS NOT NULL),
+            CHECK (booking_id IS NULL OR status IN ('confirmed','completed','cancelled'))
+        );
+
+        CREATE INDEX IF NOT EXISTS matches_status_start_idx
+            ON telegram_community.matches(status, starts_at);
+        CREATE INDEX IF NOT EXISTS matches_deadline_idx
+            ON telegram_community.matches(deadline_at) WHERE status = 'forming';
+
+        -- One row per organizer/representative and match, including waiting and withdrawn.
+        CREATE TABLE IF NOT EXISTS telegram_community.participants (
+            match_id uuid NOT NULL REFERENCES telegram_community.matches(id) ON DELETE RESTRICT,
+            telegram_user_id bigint NOT NULL REFERENCES telegram_community.users(telegram_user_id),
+            quantity integer NOT NULL CHECK (quantity BETWEEN 1 AND 16),
+            state text NOT NULL CHECK (state IN ('active','waiting','withdrawn')),
+            created_at timestamptz NOT NULL DEFAULT now(),
+            updated_at timestamptz NOT NULL DEFAULT now(),
+            PRIMARY KEY (match_id, telegram_user_id)
+        );
+        CREATE INDEX IF NOT EXISTS participants_queue_idx
+            ON telegram_community.participants(match_id, state, created_at, telegram_user_id);
+
+        -- Atomic parent-row update serializes competing capacity changes.
+        -- The parent CHECK rejects an overflow and rolls back the entire statement.
+        CREATE OR REPLACE FUNCTION telegram_community.sync_active_count()
+        RETURNS trigger LANGUAGE plpgsql AS $body$
+        DECLARE
+            delta integer := 0;
+            target_id uuid;
+        BEGIN
+            IF TG_OP = 'UPDATE' THEN
+                IF NEW.match_id <> OLD.match_id OR NEW.telegram_user_id <> OLD.telegram_user_id THEN
+                    RAISE EXCEPTION 'Participant identity is immutable' USING ERRCODE = '23514';
+                END IF;
+            END IF;
+            IF TG_OP <> 'INSERT' THEN
+                target_id := OLD.match_id;
+                IF OLD.state = 'active' THEN delta := delta - OLD.quantity; END IF;
+            END IF;
+            IF TG_OP <> 'DELETE' THEN
+                target_id := NEW.match_id;
+                IF NEW.state = 'active' THEN delta := delta + NEW.quantity; END IF;
+            END IF;
+            IF delta <> 0 THEN
+                UPDATE telegram_community.matches
+                SET active_count = active_count + delta, updated_at = now()
+                WHERE id = target_id;
+                IF NOT FOUND THEN RAISE EXCEPTION 'Missing community match'; END IF;
+            END IF;
+            RETURN NULL;
+        END;
+        $body$;
+
+        DROP TRIGGER IF EXISTS participants_sync_count ON telegram_community.participants;
+        CREATE TRIGGER participants_sync_count
+            AFTER INSERT OR UPDATE OR DELETE ON telegram_community.participants
+            FOR EACH ROW EXECUTE FUNCTION telegram_community.sync_active_count();
+
+        CREATE TABLE IF NOT EXISTS telegram_community.processed_updates (
+            update_id bigint PRIMARY KEY CHECK (update_id >= 0),
+            processed_at timestamptz NOT NULL DEFAULT now()
+        );
+
+        CREATE TABLE IF NOT EXISTS telegram_community.notifications (
+            id uuid PRIMARY KEY,
+            match_id uuid REFERENCES telegram_community.matches(id),
+            chat_id bigint NOT NULL CHECK (chat_id <> 0),
+            dedupe_key text NOT NULL UNIQUE,
+            kind text NOT NULL,
+            payload jsonb NOT NULL,
+            state text NOT NULL DEFAULT 'pending' CHECK (state IN ('pending','sending','sent','failed')),
+            attempts integer NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+            next_attempt_at timestamptz NOT NULL DEFAULT now(),
+            lease_until timestamptz,
+            sent_at timestamptz,
+            telegram_message_id bigint,
+            created_at timestamptz NOT NULL DEFAULT now()
+        );
+        CREATE INDEX IF NOT EXISTS notifications_due_idx
+            ON telegram_community.notifications(state, next_attempt_at);
+
+        CREATE TABLE IF NOT EXISTS telegram_community.audit_log (
+            id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+            match_id uuid REFERENCES telegram_community.matches(id),
+            actor_telegram_id bigint REFERENCES telegram_community.users(telegram_user_id),
+            event_type text NOT NULL,
+            created_at timestamptz NOT NULL DEFAULT now()
+        );
+        CREATE INDEX IF NOT EXISTS audit_match_idx
+            ON telegram_community.audit_log(match_id, created_at);
+        """;
+}
