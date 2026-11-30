@@ -21,6 +21,13 @@ using Microsoft.Extensions.Options;
 using Npgsql;
 using SkiaSharp;
 
+// Mirror the production Program.cs culture in this standalone HTTP host.
+var italianCulture = System.Globalization.CultureInfo.GetCultureInfo("it-IT");
+System.Globalization.CultureInfo.DefaultThreadCurrentCulture = italianCulture;
+System.Globalization.CultureInfo.DefaultThreadCurrentUICulture = italianCulture;
+System.Globalization.CultureInfo.CurrentCulture = italianCulture;
+System.Globalization.CultureInfo.CurrentUICulture = italianCulture;
+
 void Check(bool ok, string message) { if(!ok) throw new Exception(message); }
 var voucher = new GiftVoucher {IssuedOn=GiftVoucher.Today,ExpiresOn=GiftVoucher.Today.AddYears(1)};
 Check(voucher.ChangeState("riscatta",false,"Staff",null)!=null,"Unpaid redemption");
@@ -142,7 +149,8 @@ try {
     db.ChangeTracker.Clear();var moneyRow=(await db.GiftVouchers.ToListAsync()).Single(x=>x.Details.Mode=="amount");
     Check(moneyRow.Details.Amount==100.50m && moneyRow.Details.ShowAmount && moneyRow.Details.PricingSnapshot==null,"Monetary value persistence");
     var moneyHtml=await adminClient.GetStringAsync("/BuoniRegalo/Dettaglio/"+moneyRow.Id);
-    Check(moneyHtml.Contains("100,50") && !moneyHtml.Contains("Colpi standard"),"Monetary detail leaked package");
+    Check(WebUtility.HtmlDecode(moneyHtml).Contains("100,50"),"Monetary detail amount must use Italian formatting");
+    Check(!moneyHtml.Contains("Colpi standard"),"Monetary detail leaked package");
     foreach(var format in new[]{"pdf","jpg"}){
         var export=await adminClient.GetAsync($"/BuoniRegalo/Esporta/{moneyRow.Id}?format={format}");Check(export.IsSuccessStatusCode,"Monetary export");
         await File.WriteAllBytesAsync(Path.Combine(output,"monetary."+format),await export.Content.ReadAsByteArrayAsync());
