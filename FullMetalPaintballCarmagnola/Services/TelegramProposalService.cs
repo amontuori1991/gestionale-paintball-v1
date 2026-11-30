@@ -21,10 +21,12 @@ public sealed class TelegramProposalService(TesseramentoDbContext db,
     // Commands are structured server-side inputs, never raw SQL or user-supplied prices.
     // Future private-chat ingress must verify membership and bind userId to Telegram's authenticated sender.
     public async Task<TelegramProposalResult> ApplyAsync(long userId, Guid? revision, string action,
-        string? value, long communityChatId, CancellationToken ct = default)
+        string? value, long communityChatId, CancellationToken ct = default, bool useExistingTransaction = false)
     {
         if (userId <= 0 || communityChatId >= 0) return new("invalid");
-        await using var tx = await db.Database.BeginTransactionAsync(ct);
+        await using var owned = useExistingTransaction ? null : await db.Database.BeginTransactionAsync(ct);
+        var tx = owned ?? db.Database.CurrentTransaction ?? throw new InvalidOperationException("Missing transaction");
+        async Task Commit() { if (owned != null) await owned.CommitAsync(ct); }
         var conn = (NpgsqlConnection)db.Database.GetDbConnection();
         var transaction = (NpgsqlTransaction)tx.GetDbTransaction();
 
@@ -66,14 +68,14 @@ public sealed class TelegramProposalService(TesseramentoDbContext db,
         if(action=="start")
         {
             if(d is not null && d.Step is not ("published" or "cancelled"))
-            { await tx.CommitAsync(ct); return new("resume",d); }
+            { await Commit(); return new("resume",d); }
             d=new(userId,Guid.NewGuid(),"category",null,null,null,null,null,null,null,null,null);
         }
         else
         {
             if(d is null) return new("missing");
-            if(action=="resume") { await tx.CommitAsync(ct); return new("resume",d); }
-            if(d.Step=="published" && action=="publish") { await tx.CommitAsync(ct); return new("published",d); }
+            if(action=="resume") { await Commit(); return new("resume",d); }
+            if(d.Step=="published" && action=="publish") { await Commit(); return new("published",d); }
             if(revision!=d.Revision) return new("stale",d);
             if(d.Step is "published" or "cancelled") return new("closed",d);
             switch(action)
@@ -192,7 +194,7 @@ public sealed class TelegramProposalService(TesseramentoDbContext db,
             ("price",d.PricePerPlayer,NpgsqlDbType.Numeric),("dur",d.DurationMinutes,NpgsqlDbType.Integer),
             ("date",d.LocalDate,NpgsqlDbType.Date),("start",d.StartsAt,NpgsqlDbType.TimestampTz),
             ("q",d.Quantity,NpgsqlDbType.Integer),("mid",d.PublishedMatchId,NpgsqlDbType.Uuid));
-        await tx.CommitAsync(ct);
+        await Commit();
         return new(d.Step=="published"?"published":action=="publish"?"recheck_required":"ok",d);
     }
 }

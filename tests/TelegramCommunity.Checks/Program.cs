@@ -95,6 +95,7 @@ try
     await TelegramIngressChecks.Run(db, conn);
     await TelegramAvailabilityChecks.Run(db, conn);
     await TelegramProposalChecks.Run(db, conn);
+    await TelegramPrivateWizardChecks.Run(db, conn);
     Console.WriteLine("PASS TG02: schema replay, isolation, weekend/category/deadline, duplicate/quantity/capacity guards, concurrent capacity, withdrawal and notification/update dedupe.");
 }
 finally

@@ -50,6 +50,11 @@ builder.Services.Configure<TelegramWebhookSettings>(builder.Configuration.GetSec
 builder.Services.AddScoped<TelegramWebhookIngress>();
 builder.Services.AddScoped<TelegramAvailabilityService>();
 builder.Services.AddScoped<TelegramProposalService>();
+builder.Services.AddScoped<TelegramPrivateWizard>();
+builder.Services.AddHttpClient<ITelegramMembership, TelegramMembership>(client =>
+{
+    client.Timeout = TimeSpan.FromSeconds(8);
+}).RemoveAllLoggers();
 builder.Services.AddControllersWithViews();
 builder.Services.AddRazorPages();
 builder.Services.AddMemoryCache();

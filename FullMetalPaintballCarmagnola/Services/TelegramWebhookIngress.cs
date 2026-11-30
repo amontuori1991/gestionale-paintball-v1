@@ -9,6 +9,7 @@ namespace Full_Metal_Paintball_Carmagnola.Services;
 public sealed class TelegramWebhookSettings
 {
     public bool Enabled { get; set; }
+    public string? BotToken { get; set; }
     public string? WebhookSecret { get; set; }
     public long CommunityChatId { get; set; }
     public long StaffChatId { get; set; }
@@ -29,7 +30,7 @@ public sealed class TelegramWebhookSettings
 
 public enum TelegramIngressResult { Ignored, Recorded, Duplicate }
 
-public sealed class TelegramWebhookIngress(TesseramentoDbContext db)
+public sealed class TelegramWebhookIngress(TesseramentoDbContext db, TelegramPrivateWizard? wizard = null)
 {
     // TG03 deliberately recognizes only /start in the two configured groups.
     // No raw messages or personal profile fields are persisted.
@@ -71,6 +72,8 @@ public sealed class TelegramWebhookIngress(TesseramentoDbContext db)
     public async Task<TelegramIngressResult> RecordAsync(JsonElement root, TelegramWebhookSettings settings,
         CancellationToken cancellationToken = default)
     {
+        if (wizard != null && TelegramPrivateWizard.TryParse(root, out var input))
+            return await wizard.HandleAsync(input!, settings, cancellationToken);
         if (!TryReadStart(root, settings, out var updateId)) return TelegramIngressResult.Ignored;
         // Atomic insert; later handlers must place their domain effects and outbox in the same transaction.
         var inserted = await db.Database.ExecuteSqlInterpolatedAsync($"""
