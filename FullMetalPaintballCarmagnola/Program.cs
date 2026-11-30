@@ -48,6 +48,7 @@ builder.Services.AddDefaultIdentity<ApplicationUser>(options =>
 
 builder.Services.Configure<TelegramWebhookSettings>(builder.Configuration.GetSection("Telegram"));
 builder.Services.AddScoped<TelegramWebhookIngress>();
+builder.Services.AddScoped<TelegramAvailabilityService>();
 builder.Services.AddControllersWithViews();
 builder.Services.AddRazorPages();
 builder.Services.AddMemoryCache();
