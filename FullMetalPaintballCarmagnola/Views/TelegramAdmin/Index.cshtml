@@ -4,7 +4,7 @@
     ViewData["Title"]="Community Telegram";
     string Label(string state)=>state switch {
         "forming"=>"In formazione","pending_staff"=>"In attesa staff","confirmed"=>"Confermata",
-        "expired"=>"Scaduta","cancelled"=>"Annullata","completed"=>"Conclusa","conflict"=>"Conflitto",_=>state};
+        "expired"=>"Scaduta","cancelled"=>"Annullata","completed"=>"Conclusa","conflict"=>"Conflitto","review"=>"Conferma sospesa — verifica necessaria",_=>state};
 }
 <div class="container py-4">
     <div class="d-flex flex-wrap justify-content-between align-items-center mb-3">

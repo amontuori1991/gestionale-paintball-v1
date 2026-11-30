@@ -110,7 +110,7 @@ public sealed class TelegramOutboxService(TesseramentoDbContext db,ITelegramDeli
                     var callback=p.TryGetProperty("callback_query_id",out var cb)&&cb.ValueKind==JsonValueKind.String?cb.GetString():null;
                     result=await delivery.SendAsync(settings,chat,text,markup,callback,ct);
                 }
-                else if(match.HasValue && kind is "proposal_created" or "participation_changed" or "threshold_changed" or "proposal_expired" or "waitlist_promoted" or "proposal_confirmed")
+                else if(match.HasValue && kind is "proposal_created" or "participation_changed" or "threshold_changed" or "proposal_expired" or "waitlist_promoted" or "proposal_confirmed" or "booking_review_required" or "booking_cancelled")
                 {
                     // Render current state, not a stale snapshot of participant counts.
                     string? text=null;JsonElement? markup=null;
@@ -119,7 +119,7 @@ public sealed class TelegramOutboxService(TesseramentoDbContext db,ITelegramDeli
                     {
                         var conn=(NpgsqlConnection)db.Database.GetDbConnection();
                         await using var cmd=new NpgsqlCommand("""
-                            SELECT category,pricing_code,starts_at,duration_minutes,price_per_player,active_count,capacity,status
+                            SELECT category,pricing_code,starts_at,duration_minutes,price_per_player,active_count,capacity,status,booking_review_required
                             FROM telegram_community.matches WHERE id=@m
                             """,conn);
                         cmd.Parameters.AddWithValue("m",match.Value);
@@ -127,10 +127,14 @@ public sealed class TelegramOutboxService(TesseramentoDbContext db,ITelegramDeli
                         if(await r.ReadAsync(ct))
                         {
                             var status=r.GetString(7);
-                            var label=status switch {"forming"=>"In formazione","pending_staff"=>"In attesa staff","expired"=>"Scaduta","confirmed"=>"Confermata","cancelled"=>"Annullata",_=>status};
+                            if(status=="confirmed"&&r.GetBoolean(8))status="review";
+                            var label=status switch {"forming"=>"In formazione","pending_staff"=>"In attesa staff","expired"=>"Scaduta","confirmed"=>"Confermata","cancelled"=>"Annullata","review"=>"Conferma sospesa: contattare lo staff","completed"=>"Conclusa",_=>status};
                             var when=TimeZoneInfo.ConvertTime(new DateTimeOffset(r.GetDateTime(2)),TelegramAvailabilityService.RomeZone);
                             var title=kind switch {"proposal_confirmed"=>"Partita confermata dallo staff","proposal_created"=>"Nuova proposta","proposal_expired"=>"Proposta scaduta","waitlist_promoted"=>"Posti assegnati dalla lista d'attesa","threshold_changed"=>"Aggiornamento per lo staff",_=>"Aggiornamento partecipanti"};
+                            if(status=="review")title="Prenotazione modificata: verifica dello staff necessaria";
+                            if(status=="cancelled")title="Prenotazione annullata";
                             text=$"{title}\n{r.GetString(0)} — {r.GetString(1)}\n{when:dd/MM/yyyy HH:mm} — {r.GetInt32(3)} min\n{r.GetDecimal(4):0.00} € a persona\nGiocatori: {r.GetInt32(5)}/{r.GetInt32(6)}\n{label}";
+                            if(status=="review")text="La prenotazione collegata è cambiata. Non considerare confermati orario e condizioni precedenti. Contatta lo staff.";
                             if(status is "forming" or "pending_staff")
                             {
                                 text+="\nNon è una prenotazione confermata.";
@@ -183,6 +187,7 @@ public sealed class TelegramCommunityWorker(IServiceScopeFactory scopes,IOptions
                 {
                     using var scope=scopes.CreateScope();
                     await scope.ServiceProvider.GetRequiredService<TelegramExpiryService>().ExpireAsync(settings.CommunityChatId,settings.StaffChatId,25,stoppingToken);
+                    await scope.ServiceProvider.GetRequiredService<TelegramBookingSyncService>().ReconcileAsync(settings.CommunityChatId,settings.StaffChatId,25,stoppingToken);
                     await scope.ServiceProvider.GetRequiredService<TelegramOutboxService>().DrainAsync(settings,10,stoppingToken);
                 }
                 catch(OperationCanceledException) when(stoppingToken.IsCancellationRequested){break;}

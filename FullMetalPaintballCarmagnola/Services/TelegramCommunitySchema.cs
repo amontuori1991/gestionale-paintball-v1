@@ -48,6 +48,8 @@ public static class TelegramCommunitySchema
             CHECK (booking_id IS NULL OR status IN ('confirmed','completed','cancelled'))
         );
 
+        ALTER TABLE telegram_community.matches ADD COLUMN IF NOT EXISTS booking_review_required boolean NOT NULL DEFAULT false;
+        ALTER TABLE telegram_community.matches ADD COLUMN IF NOT EXISTS booking_checked_at timestamptz;
         CREATE INDEX IF NOT EXISTS matches_status_start_idx
             ON telegram_community.matches(status, starts_at);
         CREATE INDEX IF NOT EXISTS matches_deadline_idx

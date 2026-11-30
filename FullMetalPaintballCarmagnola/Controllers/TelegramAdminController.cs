@@ -25,7 +25,7 @@ public sealed class TelegramAdminController(TesseramentoDbContext db,TelegramCon
                 if(!(bool)(await check.ExecuteScalarAsync(ct))!)return View(new TelegramAdminPage(false,[],0,0));
             List<TelegramAdminMatch> matches=[];
             await using(var cmd=new NpgsqlCommand("""
-                SELECT id,category,pricing_code,starts_at,duration_minutes,price_per_player,active_count,capacity,status,booking_id,
+                SELECT id,category,pricing_code,starts_at,duration_minutes,price_per_player,active_count,capacity,CASE WHEN status='confirmed' AND booking_review_required THEN 'review' ELSE status END,booking_id,
                     (SELECT COALESCE(sum(quantity),0)::int FROM telegram_community.participants p WHERE p.match_id=m.id AND p.state='waiting')
                 FROM telegram_community.matches m
                 ORDER BY CASE WHEN status='pending_staff' THEN 0 WHEN status='forming' THEN 1 ELSE 2 END,starts_at DESC LIMIT 100
