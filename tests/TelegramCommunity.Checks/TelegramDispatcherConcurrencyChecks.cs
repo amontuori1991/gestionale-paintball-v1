@@ -29,9 +29,10 @@ internal static class TelegramDispatcherConcurrencyChecks
         {
             // Isolate this final test from earlier fixtures in the disposable database.
             await db.Database.ExecuteSqlRawAsync("UPDATE telegram_community.notifications SET state='failed' WHERE state IN ('pending','sending'); UPDATE telegram_community.delivery_control SET paused_until=now()-interval '1 second'");
+            var payload=JsonSerializer.Serialize(new { text="concurrency test" });
             await db.Database.ExecuteSqlInterpolatedAsync($"""
                 INSERT INTO telegram_community.notifications(id,chat_id,dedupe_key,kind,payload)
-                VALUES ({id},99884567,{id.ToString()},'privacy_reply','{"text":"concurrency test"}'::jsonb)
+                VALUES ({id},99884567,{id.ToString()},'privacy_reply',CAST({payload} AS jsonb))
                 """);
         }
         var transport=new Transport();
