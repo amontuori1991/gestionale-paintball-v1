@@ -46,6 +46,8 @@ builder.Services.AddDefaultIdentity<ApplicationUser>(options =>
 .AddRoles<IdentityRole>()
 .AddEntityFrameworkStores<ApplicationDbContext>();
 
+builder.Services.Configure<TelegramWebhookSettings>(builder.Configuration.GetSection("Telegram"));
+builder.Services.AddScoped<TelegramWebhookIngress>();
 builder.Services.AddControllersWithViews();
 builder.Services.AddRazorPages();
 builder.Services.AddMemoryCache();
@@ -152,6 +154,7 @@ app.MapControllerRoute(
     name: "default",
     pattern: "{controller=Dashboard}/{action=Index}/{id?}");
 
+app.MapControllers();
 app.MapRazorPages();
 
 // SEED iniziale ruoli e dati
