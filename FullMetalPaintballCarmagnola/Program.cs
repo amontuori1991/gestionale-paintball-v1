@@ -51,6 +51,7 @@ builder.Services.AddScoped<TelegramWebhookIngress>();
 builder.Services.AddScoped<TelegramAvailabilityService>();
 builder.Services.AddScoped<TelegramProposalService>();
 builder.Services.AddScoped<TelegramPrivateWizard>();
+builder.Services.AddScoped<TelegramParticipationService>();
 builder.Services.AddHttpClient<ITelegramMembership, TelegramMembership>(client =>
 {
     client.Timeout = TimeSpan.FromSeconds(8);
