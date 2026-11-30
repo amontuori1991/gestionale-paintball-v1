@@ -136,7 +136,7 @@ public sealed class TelegramPrivateWizard(TesseramentoDbContext db, TelegramProp
         var payload=JsonSerializer.Serialize(new{ text=message, reply_markup=new{inline_keyboard=rows}, callback_query_id=input.CallbackId });
         await db.Database.ExecuteSqlInterpolatedAsync($"""
             INSERT INTO telegram_community.notifications(id,chat_id,dedupe_key,kind,payload)
-            VALUES ({Guid.NewGuid()},{input.UserId},{"wizard:"+input.UpdateId},"wizard_reply",CAST({payload} AS jsonb))
+            VALUES ({Guid.NewGuid()},{input.UserId},{"wizard:"+input.UpdateId},'wizard_reply',CAST({payload} AS jsonb))
             ON CONFLICT (dedupe_key) DO NOTHING
             """,ct);
         await tx.CommitAsync(ct);
