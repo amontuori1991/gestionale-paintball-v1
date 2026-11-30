@@ -11,7 +11,7 @@ namespace Full_Metal_Paintball_Carmagnola.Controllers;
 
 [Authorize(Roles = "Admin")]
 public sealed class TelegramAdminController(TesseramentoDbContext db,TelegramConfirmationService confirmation,
-    IOptions<TelegramWebhookSettings> options,TelegramBookingSyncService sync,TelegramModerationService moderation):Controller
+    IOptions<TelegramWebhookSettings> options,TelegramBookingSyncService sync,TelegramModerationService moderation,TelegramCancellationService cancellation):Controller
 {
     [HttpGet]
     public async Task<IActionResult> Index(CancellationToken ct)
@@ -119,5 +119,24 @@ public sealed class TelegramAdminController(TesseramentoDbContext db,TelegramCon
             _=>"Utente non trovato o operazione non valida."
         };
         return RedirectToAction(nameof(Users),new{userId});
+    }
+
+    [HttpPost]
+    [ValidateAntiForgeryToken]
+    public async Task<IActionResult> CancelProposal(Guid matchId,bool acknowledgeLinkedBooking,CancellationToken ct)
+    {
+        var settings=options.Value;
+        if(!settings.IsReady)return NotFound();
+        var actor=User.FindFirstValue(ClaimTypes.NameIdentifier);
+        if(string.IsNullOrWhiteSpace(actor))return Forbid();
+        var result=await cancellation.CancelAsync(matchId,actor,acknowledgeLinkedBooking,settings.CommunityChatId,settings.StaffChatId,ct);
+        TempData["TelegramAdminMessage"]=result switch
+        {
+            "cancelled"=>"Proposta Telegram annullata. Nessuna prenotazione reale è stata modificata.",
+            "already_cancelled"=>"Proposta già annullata.",
+            "acknowledgement_required"=>"Conferma di aver compreso che la prenotazione reale rimane invariata.",
+            _=>"Annullamento non consentito nello stato attuale."
+        };
+        return RedirectToAction(nameof(Index));
     }
 }

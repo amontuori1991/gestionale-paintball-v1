@@ -162,7 +162,7 @@ public sealed class TelegramOutboxService(TesseramentoDbContext db,ITelegramDeli
                     var callback=p.TryGetProperty("callback_query_id",out var cb)&&cb.ValueKind==JsonValueKind.String?cb.GetString():null;
                     result=await delivery.SendAsync(settings,chat,text,markup,callback,ct);
                 }
-                else if(match.HasValue && kind is "proposal_created" or "participation_changed" or "threshold_changed" or "proposal_expired" or "waitlist_promoted" or "proposal_confirmed" or "booking_review_required" or "booking_cancelled")
+                else if(match.HasValue && kind is "proposal_created" or "participation_changed" or "threshold_changed" or "proposal_expired" or "waitlist_promoted" or "proposal_confirmed" or "booking_review_required" or "booking_cancelled" or "proposal_cancelled")
                 {
                     // Render current state, not a stale snapshot of participant counts.
                     string? text=null;JsonElement? markup=null;long? editId=null;
@@ -186,7 +186,7 @@ public sealed class TelegramOutboxService(TesseramentoDbContext db,ITelegramDeli
                             var title=kind switch {"proposal_confirmed"=>"Partita confermata dallo staff","proposal_created"=>"Nuova proposta","proposal_expired"=>"Proposta scaduta","waitlist_promoted"=>"Posti assegnati dalla lista d'attesa","threshold_changed"=>"Aggiornamento per lo staff",_=>"Aggiornamento partecipanti"};
                             if(chat==settings.CommunityChatId)title="Community Full Metal Paintball — proposta";
                             if(status=="review")title="Prenotazione modificata: verifica dello staff necessaria";
-                            if(status=="cancelled")title="Prenotazione annullata";
+                            if(status=="cancelled")title="Proposta Community annullata";
                             text=$"{title}\n{r.GetString(0)} — {r.GetString(1)}\n{when:dd/MM/yyyy HH:mm} — {r.GetInt32(3)} min\n{r.GetDecimal(4):0.00} € a persona\nGiocatori: {r.GetInt32(5)}/{r.GetInt32(6)}\n{label}";
                             if(status=="review")text="La prenotazione collegata è cambiata. Non considerare confermati orario e condizioni precedenti. Contatta lo staff.";
                             if(status is "forming" or "pending_staff")

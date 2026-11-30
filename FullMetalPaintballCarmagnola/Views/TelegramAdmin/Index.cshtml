@@ -63,6 +63,25 @@
                                 </form>
                             }
                             else { <span>—</span> }
+                            @if((m.Status is "forming" or "pending_staff" or "confirmed" or "review" or "conflict") && m.Start>DateTimeOffset.UtcNow)
+                            {
+                                <details class="mt-2">
+                                    <summary class="text-danger">Annulla proposta Telegram</summary>
+                                    <form asp-action="CancelProposal" method="post" class="mt-2">
+                                        @Html.AntiForgeryToken()
+                                        <input type="hidden" name="matchId" value="@m.Id" />
+                                        <p class="small">Operazione definitiva. I partecipanti saranno avvisati.</p>
+                                        @if(m.BookingId.HasValue)
+                                        {
+                                            <label class="small d-block mb-2">
+                                                <input type="checkbox" name="acknowledgeLinkedBooking" value="true" required />
+                                                Ho compreso che la prenotazione reale rimane invariata e va gestita separatamente.
+                                            </label>
+                                        }
+                                        <button type="submit" class="btn btn-sm btn-danger">Conferma annullamento Telegram</button>
+                                    </form>
+                                </details>
+                            }
                         </td>
                     </tr>
                 }
