@@ -42,7 +42,8 @@ public sealed class TelegramBookingSyncService(TesseramentoDbContext db,TimeProv
         {
             var booking=await db.Partite.AsNoTracking().SingleOrDefaultAsync(p=>p.Id==row.Booking,ct);
             var next=NextState(booking,row.Category,row.Code,row.Listino,row.Count,row.Duration,row.Start,now);
-            if(next==null && await BookingSlotGuard.IsClosedAsync(db,booking!.Data,booking.OraInizio,booking.Durata,ct))next="review";
+            if(next==null && (await BookingSlotGuard.IsClosedAsync(db,booking!.Data,booking.OraInizio,booking.Durata,ct) ||
+                await BookingSlotGuard.CheckAsync(db,booking.Data,booking.OraInizio,booking.Durata,booking.Id,ct)!=null))next="review";
             await db.Database.ExecuteSqlInterpolatedAsync($"UPDATE telegram_community.matches SET booking_checked_at={now} WHERE id={row.Id}",ct);
             if(next==null || (row.Review && next!="cancelled"))continue;
             if(next=="review")

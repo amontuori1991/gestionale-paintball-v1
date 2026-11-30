@@ -102,6 +102,21 @@ internal static class TelegramBookingLifecycleChecks
             db.CampoChiusure.Remove(await db.CampoChiusure.SingleAsync(c=>c.Id==closureId));await db.SaveChangesAsync();
         }
         That(await Restore()=="restored","Restore after closure removal");
+        int conflictId;
+        await using(var db=new TesseramentoDbContext(options))
+        {
+            // Simulate an external writer bypassing the MVC booking guard.
+            var conflict=new Partita{Data=day,OraInizio=TimeSpan.FromHours(11.5),Durata=1,Tipo="Adulti",NumeroPartecipanti=8,Nazionalita="ITA",Listino=2};
+            db.Partite.Add(conflict);await db.SaveChangesAsync();conflictId=conflict.Id;
+        }
+        await Reconcile();That(await Review(),"External overlap or missing buffer suspends confirmation");
+        That(await Restore()=="booking_conflict","Overlap blocks restore");
+        await using(var db=new TesseramentoDbContext(options))
+        {
+            db.Partite.Remove(await db.Partite.SingleAsync(p=>p.Id==conflictId));await db.SaveChangesAsync();
+        }
+        That(await Restore()=="restored","Restore after external conflict removal");
+        Console.WriteLine("PASS TG11H6: external booking conflict detected and restoration gated.");
         var unchanged=await Snapshot(bookingId);
         await using(var db=new TesseramentoDbContext(options))
         {
