@@ -795,7 +795,7 @@ namespace Full_Metal_Paintball_Carmagnola.Controllers
                 partita.Caparra = 0;
                 partita.CaparraConfermata = false;
                 partita.MetodoPagamentoCaparra = null;
-                _dbContext.Partite.Update(partita);
+                // Entity is tracked: update only changed deposit properties, never stale slot fields.
                 await _dbContext.SaveChangesAsync();
                 return Json(new { success = true, message = "Caparra cancellata con successo." });
             }
