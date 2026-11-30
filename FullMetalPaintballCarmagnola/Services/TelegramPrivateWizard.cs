@@ -79,8 +79,8 @@ public sealed class TelegramPrivateWizard(TesseramentoDbContext db, TelegramProp
             !P(message,"chat",out var chat)||S(chat,"type")!="private"||!L(chat,"id",out var chatId)||chatId!=user) return false;
         if(!isCallback)
         {
-            if(raw is not ("/start" or "/crea" or "/start@FullMetalPaintballBot" or "/partite" or "/miepartite")) return false;
-            input=new(update,user,null,raw=="/partite"?"browse":raw=="/miepartite"?"mine":"start",null,null); return true;
+            if(raw is not ("/start" or "/crea" or "/start@FullMetalPaintballBot" or "/partite" or "/miepartite" or "/start partite")) return false;
+            input=new(update,user,null,raw is "/partite" or "/start partite"?"browse":raw=="/miepartite"?"mine":"start",null,null); return true;
         }
         if(raw==null||Encoding.UTF8.GetByteCount(raw)>64) return false;
         var parts=raw.Split(':',4);

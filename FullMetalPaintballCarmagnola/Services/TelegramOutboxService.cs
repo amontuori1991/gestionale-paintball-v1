@@ -1,0 +1,184 @@
+using System.Net.Http.Json;
+using System.Text.Json;
+using Full_Metal_Paintball_Carmagnola.Models;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
+using Microsoft.Extensions.Options;
+using Npgsql;
+
+namespace Full_Metal_Paintball_Carmagnola.Services;
+
+public sealed record TelegramDeliveryResult(string Outcome,long? MessageId=null,int RetrySeconds=0);
+public interface ITelegramDelivery
+{
+    Task<TelegramDeliveryResult> SendAsync(TelegramWebhookSettings settings,long chat,string text,JsonElement? markup,string? callback,CancellationToken ct);
+}
+public sealed class TelegramDelivery(HttpClient http):ITelegramDelivery
+{
+    public async Task<TelegramDeliveryResult> SendAsync(TelegramWebhookSettings settings,long chat,string text,JsonElement? markup,string? callback,CancellationToken ct)
+    {
+        if(!settings.CanDeliver) return new("failed");
+        var url="https://api.telegram.org/bot"+settings.BotToken+"/";
+        // Callback acknowledgement is best effort; never retry the message solely because it failed.
+        if(!string.IsNullOrEmpty(callback))
+        {
+            try { using var ack=await http.PostAsJsonAsync(url+"answerCallbackQuery",new{callback_query_id=callback},ct); }
+            catch(Exception ex) when(ex is HttpRequestException or TaskCanceledException) { if(ct.IsCancellationRequested)throw; }
+        }
+        try
+        {
+            var body=new Dictionary<string,object>{{"chat_id",chat},{"text",text}};
+            if(markup.HasValue)body["reply_markup"]=markup.Value;
+            using var response=await http.PostAsJsonAsync(url+"sendMessage",body,ct);
+            using var json=JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct));
+            var root=json.RootElement;
+            if(response.IsSuccessStatusCode && root.TryGetProperty("ok",out var ok) && ok.ValueKind==JsonValueKind.True)
+            {
+                if(root.TryGetProperty("result",out var result)&&result.TryGetProperty("message_id",out var id)&&id.TryGetInt64(out var messageId))return new("sent",messageId);
+                return new("uncertain");
+            }
+            if((int)response.StatusCode==429)
+            {
+                int seconds=60;
+                if(root.TryGetProperty("parameters",out var p)&&p.TryGetProperty("retry_after",out var retry)&&retry.TryGetInt32(out var n))seconds=Math.Clamp(n,1,86400);
+                return new("retry",null,seconds);
+            }
+            // Network/5xx outcome may have been accepted: fail closed rather than duplicate.
+            return new((int)response.StatusCode>=500?"uncertain":"failed");
+        }
+        catch(Exception ex) when(ex is HttpRequestException or JsonException or TaskCanceledException)
+        {if(ct.IsCancellationRequested)throw;return new("uncertain");}
+    }
+}
+public sealed class TelegramOutboxService(TesseramentoDbContext db,ITelegramDelivery delivery,TimeProvider clock)
+{
+    public async Task<int> DrainAsync(TelegramWebhookSettings settings,int limit=10,CancellationToken ct=default)
+    {
+        if(!settings.CanDeliver)return 0;
+        if(limit is <1 or >50)throw new ArgumentOutOfRangeException(nameof(limit));
+        int processed=0;
+        for(int i=0;i<limit;i++)
+        {
+            var now=clock.GetUtcNow();
+            Guid id;Guid? match;long chat;string kind,payload;int attempts;
+            await using(var tx=await db.Database.BeginTransactionAsync(ct))
+            {
+                var conn=(NpgsqlConnection)db.Database.GetDbConnection();
+                var tr=(NpgsqlTransaction)tx.GetDbTransaction();
+                // Expired sending leases are ambiguous: no blind replay of a potentially delivered message.
+                await db.Database.ExecuteSqlInterpolatedAsync($"""
+                    UPDATE telegram_community.notifications SET state='failed',lease_until=NULL
+                    WHERE state='sending' AND lease_until<={now}
+                    """,ct);
+                await using(var cmd=new NpgsqlCommand("""
+                    SELECT id,match_id,chat_id,kind,payload::text,attempts
+                    FROM telegram_community.notifications
+                    WHERE state='pending' AND next_attempt_at<=@now
+                    ORDER BY created_at,id LIMIT 1 FOR UPDATE SKIP LOCKED
+                    """,conn,tr))
+                {
+                    cmd.Parameters.AddWithValue("now",now);
+                    await using var r=await cmd.ExecuteReaderAsync(ct);
+                    if(!await r.ReadAsync(ct))break;
+                    id=r.GetGuid(0);match=r.IsDBNull(1)?null:r.GetGuid(1);chat=r.GetInt64(2);kind=r.GetString(3);payload=r.GetString(4);attempts=r.GetInt32(5)+1;
+                }
+                await db.Database.ExecuteSqlInterpolatedAsync($"""
+                    UPDATE telegram_community.notifications SET state='sending',attempts={attempts},lease_until={now.AddMinutes(2)} WHERE id={id}
+                    """,ct);
+                await tx.CommitAsync(ct);
+            }
+            TelegramDeliveryResult result;
+            try
+            {
+                using var json=JsonDocument.Parse(payload);
+                var p=json.RootElement;
+                if(chat<0&&chat!=settings.CommunityChatId&&chat!=settings.StaffChatId)result=new("failed");
+                else if(kind=="wizard_reply"&&chat>0)
+                {
+                    var text=p.GetProperty("text").GetString()!;
+                    JsonElement? markup=p.TryGetProperty("reply_markup",out var m)?m:null;
+                    var callback=p.TryGetProperty("callback_query_id",out var cb)&&cb.ValueKind==JsonValueKind.String?cb.GetString():null;
+                    result=await delivery.SendAsync(settings,chat,text,markup,callback,ct);
+                }
+                else if(match.HasValue && kind is "proposal_created" or "participation_changed" or "threshold_changed" or "proposal_expired" or "waitlist_promoted")
+                {
+                    // Render current state, not a stale snapshot of participant counts.
+                    string? text=null;JsonElement? markup=null;
+                    await db.Database.OpenConnectionAsync(ct);
+                    try
+                    {
+                        var conn=(NpgsqlConnection)db.Database.GetDbConnection();
+                        await using var cmd=new NpgsqlCommand("""
+                            SELECT category,pricing_code,starts_at,duration_minutes,price_per_player,active_count,capacity,status
+                            FROM telegram_community.matches WHERE id=@m
+                            """,conn);
+                        cmd.Parameters.AddWithValue("m",match.Value);
+                        await using var r=await cmd.ExecuteReaderAsync(ct);
+                        if(await r.ReadAsync(ct))
+                        {
+                            var status=r.GetString(7);
+                            var label=status switch {"forming"=>"In formazione","pending_staff"=>"In attesa staff","expired"=>"Scaduta","confirmed"=>"Confermata","cancelled"=>"Annullata",_=>status};
+                            var when=TimeZoneInfo.ConvertTime(new DateTimeOffset(r.GetDateTime(2)),TelegramAvailabilityService.RomeZone);
+                            var title=kind switch {"proposal_created"=>"Nuova proposta","proposal_expired"=>"Proposta scaduta","waitlist_promoted"=>"Posti assegnati dalla lista d'attesa","threshold_changed"=>"Aggiornamento per lo staff",_=>"Aggiornamento partecipanti"};
+                            text=$"{title}\n{r.GetString(0)} — {r.GetString(1)}\n{when:dd/MM/yyyy HH:mm} — {r.GetInt32(3)} min\n{r.GetDecimal(4):0.00} € a persona\nGiocatori: {r.GetInt32(5)}/{r.GetInt32(6)}\n{label}";
+                            if(status is "forming" or "pending_staff")
+                            {
+                                text+="\nNon è una prenotazione confermata.";
+                                if(chat==settings.CommunityChatId)
+                                    markup=JsonSerializer.SerializeToElement(new{inline_keyboard=new[]{new[]{new{text="Apri il bot",url="https://t.me/FullMetalPaintballBot?start=partite"}}}});
+                            }
+                        }
+                    }
+                    finally{await db.Database.CloseConnectionAsync();}
+                    result=text==null?new("failed"):await delivery.SendAsync(settings,chat,text,markup,null,ct);
+                }
+                else result=new("failed");
+            }
+            catch(Exception ex) when(ex is JsonException or InvalidOperationException or KeyNotFoundException)
+            {result=new("failed");}
+            var finish=clock.GetUtcNow();
+            var state=result.Outcome=="sent"?"sent":result.Outcome=="retry"&&attempts<5?"pending":"failed";
+            await using(var tx=await db.Database.BeginTransactionAsync(ct))
+            {
+                var changed=await db.Database.ExecuteSqlInterpolatedAsync($"""
+                    UPDATE telegram_community.notifications SET state={state},lease_until=NULL,
+                    next_attempt_at={finish.AddSeconds(Math.Clamp(result.RetrySeconds,1,86400))},
+                    sent_at={state=="sent"?(DateTimeOffset?)finish:null},telegram_message_id={result.MessageId}
+                    WHERE id={id} AND state='sending' AND attempts={attempts}
+                    """,ct);
+                if(changed==1&&state=="sent"&&kind=="proposal_created"&&match.HasValue&&chat==settings.CommunityChatId)
+                    await db.Database.ExecuteSqlInterpolatedAsync($"""
+                        UPDATE telegram_community.matches SET community_message_id={result.MessageId}
+                        WHERE id={match.Value} AND community_message_id IS NULL
+                        """,ct);
+                await tx.CommitAsync(ct);
+            }
+            processed++;
+            if(result.Outcome=="retry")break;
+        }
+        return processed;
+    }
+}
+public sealed class TelegramCommunityWorker(IServiceScopeFactory scopes,IOptions<TelegramWebhookSettings> options,
+    ILogger<TelegramCommunityWorker> logger):BackgroundService
+{
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        while(!stoppingToken.IsCancellationRequested)
+        {
+            var settings=options.Value;
+            if(settings.CanDeliver)
+            {
+                try
+                {
+                    using var scope=scopes.CreateScope();
+                    await scope.ServiceProvider.GetRequiredService<TelegramExpiryService>().ExpireAsync(settings.CommunityChatId,settings.StaffChatId,25,stoppingToken);
+                    await scope.ServiceProvider.GetRequiredService<TelegramOutboxService>().DrainAsync(settings,10,stoppingToken);
+                }
+                catch(OperationCanceledException) when(stoppingToken.IsCancellationRequested){break;}
+                catch(Exception){logger.LogWarning("Telegram worker cycle failed; inspect database and configuration.");}
+            }
+            await Task.Delay(TimeSpan.FromSeconds(15),stoppingToken);
+        }
+    }
+}

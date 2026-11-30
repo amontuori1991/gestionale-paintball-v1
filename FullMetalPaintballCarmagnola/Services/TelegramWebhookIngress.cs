@@ -9,6 +9,8 @@ namespace Full_Metal_Paintball_Carmagnola.Services;
 public sealed class TelegramWebhookSettings
 {
     public bool Enabled { get; set; }
+    public bool DeliveryEnabled { get; set; }
+    public bool CanDeliver => IsReady && DeliveryEnabled && BotToken != null && System.Text.RegularExpressions.Regex.IsMatch(BotToken, @"^[0-9]+:[A-Za-z0-9_-]+$");
     public string? BotToken { get; set; }
     public string? WebhookSecret { get; set; }
     public long CommunityChatId { get; set; }

@@ -53,6 +53,12 @@ builder.Services.AddScoped<TelegramProposalService>();
 builder.Services.AddScoped<TelegramPrivateWizard>();
 builder.Services.AddScoped<TelegramParticipationService>();
 builder.Services.AddScoped<TelegramExpiryService>();
+builder.Services.AddScoped<TelegramOutboxService>();
+builder.Services.AddHttpClient<ITelegramDelivery,TelegramDelivery>(client =>
+{
+    client.Timeout=TimeSpan.FromSeconds(8);
+}).RemoveAllLoggers();
+builder.Services.AddHostedService<TelegramCommunityWorker>();
 builder.Services.AddHttpClient<ITelegramMembership, TelegramMembership>(client =>
 {
     client.Timeout = TimeSpan.FromSeconds(8);
