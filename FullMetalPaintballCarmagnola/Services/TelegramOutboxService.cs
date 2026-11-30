@@ -143,7 +143,7 @@ public sealed class TelegramOutboxService(TesseramentoDbContext db,ITelegramDeli
                 var changed=await db.Database.ExecuteSqlInterpolatedAsync($"""
                     UPDATE telegram_community.notifications SET state={state},lease_until=NULL,
                     next_attempt_at={finish.AddSeconds(Math.Clamp(result.RetrySeconds,1,86400))},
-                    sent_at={state=="sent"?(DateTimeOffset?)finish:null},telegram_message_id={result.MessageId}
+                    sent_at={(state=="sent"?(DateTimeOffset?)finish:null)},telegram_message_id={result.MessageId}
                     WHERE id={id} AND state='sending' AND attempts={attempts}
                     """,ct);
                 if(changed==1&&state=="sent"&&kind=="proposal_created"&&match.HasValue&&chat==settings.CommunityChatId)
