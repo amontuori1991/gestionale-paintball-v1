@@ -62,6 +62,12 @@ public sealed class TelegramAvailabilityService(TesseramentoDbContext db,
             .SingleOrDefault(f => f.Code == pricingCode && !f.RequiresStaff);
         if (formula?.DurationMinutes is not int duration) return [];
 
+        return await GetSlotsForDurationAsync(date, duration, now, cancellationToken);
+    }
+
+    internal async Task<IReadOnlyList<TelegramAvailableSlot>> GetSlotsForDurationAsync(DateOnly date,
+        int duration, DateTimeOffset now, CancellationToken cancellationToken)
+    {
         var day = date.ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc);
         var next = day.AddDays(1);
         var bookings = await db.Partite.AsNoTracking()

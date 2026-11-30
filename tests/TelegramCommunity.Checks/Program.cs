@@ -94,6 +94,7 @@ try
     That(await Count("SELECT count(*) FROM information_schema.tables WHERE table_schema='public'") == 0,"Unexpected public schema change");
     await TelegramIngressChecks.Run(db, conn);
     await TelegramAvailabilityChecks.Run(db, conn);
+    await TelegramProposalChecks.Run(db, conn);
     Console.WriteLine("PASS TG02: schema replay, isolation, weekend/category/deadline, duplicate/quantity/capacity guards, concurrent capacity, withdrawal and notification/update dedupe.");
 }
 finally

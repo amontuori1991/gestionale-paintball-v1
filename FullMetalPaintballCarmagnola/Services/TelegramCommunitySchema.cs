@@ -132,6 +132,23 @@ public static class TelegramCommunitySchema
             event_type text NOT NULL,
             created_at timestamptz NOT NULL DEFAULT now()
         );
+        -- TG05: one persistent wizard per Telegram user.
+        CREATE TABLE IF NOT EXISTS telegram_community.proposal_drafts (
+            telegram_user_id bigint PRIMARY KEY REFERENCES telegram_community.users(telegram_user_id),
+            revision uuid NOT NULL,
+            step text NOT NULL CHECK (step IN ('category','formula','date','slot','quantity','review','published','cancelled')),
+            category text CHECK (category IN ('Adulti','Kids')),
+            pricing_code text,
+            listino_id smallint,
+            price_per_player numeric(10,2),
+            duration_minutes integer,
+            local_date date,
+            starts_at timestamptz,
+            quantity integer CHECK (quantity BETWEEN 1 AND 16),
+            published_match_id uuid UNIQUE REFERENCES telegram_community.matches(id),
+            updated_at timestamptz NOT NULL DEFAULT now(),
+            CHECK (step <> 'published' OR published_match_id IS NOT NULL)
+        );
         CREATE INDEX IF NOT EXISTS audit_match_idx
             ON telegram_community.audit_log(match_id, created_at);
         """;
