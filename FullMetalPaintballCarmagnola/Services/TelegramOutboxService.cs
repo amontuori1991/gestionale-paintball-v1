@@ -60,7 +60,8 @@ public sealed class TelegramOutboxService(TesseramentoDbContext db,ITelegramDeli
         for(int i=0;i<limit;i++)
         {
             var now=clock.GetUtcNow();
-            Guid id;Guid? match;long chat;string kind,payload;int attempts;
+            Guid id=Guid.Empty;Guid? match=null;long chat=0;string kind="",payload="";int attempts=0;
+            bool found=false;
             await using(var tx=await db.Database.BeginTransactionAsync(ct))
             {
                 var conn=(NpgsqlConnection)db.Database.GetDbConnection();
@@ -79,8 +80,17 @@ public sealed class TelegramOutboxService(TesseramentoDbContext db,ITelegramDeli
                 {
                     cmd.Parameters.AddWithValue("now",now);
                     await using var r=await cmd.ExecuteReaderAsync(ct);
-                    if(!await r.ReadAsync(ct))break;
+                    if(await r.ReadAsync(ct))
+                    {
+                    found=true;
                     id=r.GetGuid(0);match=r.IsDBNull(1)?null:r.GetGuid(1);chat=r.GetInt64(2);kind=r.GetString(3);payload=r.GetString(4);attempts=r.GetInt32(5)+1;
+                    }
+                }
+                if(!found)
+                {
+                    // Persist expired lease cleanup even when there is no pending notification.
+                    await tx.CommitAsync(ct);
+                    break;
                 }
                 await db.Database.ExecuteSqlInterpolatedAsync($"""
                     UPDATE telegram_community.notifications SET state='sending',attempts={attempts},lease_until={now.AddMinutes(2)} WHERE id={id}
