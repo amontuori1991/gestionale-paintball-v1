@@ -319,12 +319,11 @@ namespace Full_Metal_Paintball_Carmagnola.Controllers
             if (slotError != null)
             {
                 await bookingTransaction.RollbackAsync();
+                await bookingTransaction.DisposeAsync();
                 ModelState.AddModelError(nameof(Partita.OraInizio), slotError);
                 await PopulateListinoOptionsAsync(partita.Listino);
                 return View(partita);
             }
-            _dbContext.Add(partita);
-
             // INSERIMENTO AUTOMATICO PER PARTITE INFRASETTIMANALI
             var data = partita.Data; // è già UTC alla mezzanotte
             if (data.DayOfWeek != DayOfWeek.Saturday && data.DayOfWeek != DayOfWeek.Sunday)
@@ -358,8 +357,10 @@ namespace Full_Metal_Paintball_Carmagnola.Controllers
                 }
             }
 
+            _dbContext.Add(partita);
             await _dbContext.SaveChangesAsync();
             await bookingTransaction.CommitAsync();
+            await bookingTransaction.DisposeAsync();
 
             string oraFormattata = $"{(int)partita.OraInizio.TotalHours:D2}:{partita.OraInizio.Minutes:D2}";
             var subject = $"NUOVA PARTITA: {partita.Data:dd/MM/yyyy} - {oraFormattata}";
@@ -441,6 +442,7 @@ namespace Full_Metal_Paintball_Carmagnola.Controllers
                 if (slotError != null)
                 {
                     await bookingTransaction.RollbackAsync();
+                await bookingTransaction.DisposeAsync();
                     ModelState.AddModelError(nameof(Partita.OraInizio), slotError);
                     await PopulateListinoOptionsAsync(partita.Listino);
                     return View(partita);
