@@ -11,7 +11,7 @@ namespace Full_Metal_Paintball_Carmagnola.Controllers
     public class DisponibilitaCampoController : Controller
     {
         private static readonly TimeSpan AperturaCampo = new(9, 0, 0);
-        private static readonly TimeSpan MargineCampo = TimeSpan.FromMinutes(30);
+        private static readonly TimeSpan MargineCampo = BookingSlotGuard.Margin;
         private static readonly TimeSpan DurataMinimaPartita = TimeSpan.FromHours(1);
         private const double CarmagnolaLatitude = 44.849;
         private const double CarmagnolaLongitude = 7.720;

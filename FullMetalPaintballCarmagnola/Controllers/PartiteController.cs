@@ -313,6 +313,16 @@ namespace Full_Metal_Paintball_Carmagnola.Controllers
             if (!partita.Caccia)
                 partita.CacciaDoppia = false;
 
+            await using var bookingTransaction = await _dbContext.Database.BeginTransactionAsync();
+            await BookingSlotGuard.LockAsync(_dbContext);
+            var slotError = await BookingSlotGuard.CheckAsync(_dbContext, partita.Data, partita.OraInizio, partita.Durata);
+            if (slotError != null)
+            {
+                await bookingTransaction.RollbackAsync();
+                ModelState.AddModelError(nameof(Partita.OraInizio), slotError);
+                await PopulateListinoOptionsAsync(partita.Listino);
+                return View(partita);
+            }
             _dbContext.Add(partita);
 
             // INSERIMENTO AUTOMATICO PER PARTITE INFRASETTIMANALI
@@ -349,6 +359,7 @@ namespace Full_Metal_Paintball_Carmagnola.Controllers
             }
 
             await _dbContext.SaveChangesAsync();
+            await bookingTransaction.CommitAsync();
 
             string oraFormattata = $"{(int)partita.OraInizio.TotalHours:D2}:{partita.OraInizio.Minutes:D2}";
             var subject = $"NUOVA PARTITA: {partita.Data:dd/MM/yyyy} - {oraFormattata}";
@@ -418,8 +429,23 @@ namespace Full_Metal_Paintball_Carmagnola.Controllers
             if (!partita.Caccia)
                 partita.CacciaDoppia = false;
             partita.Listino = await ResolveValidListinoIdAsync(partita.Listino);
+            await using var bookingTransaction = await _dbContext.Database.BeginTransactionAsync();
+            await BookingSlotGuard.LockAsync(_dbContext);
             var existingPartita = await _dbContext.Partite.FindAsync(id);
             if (existingPartita == null) return NotFound();
+            var changesSlot = existingPartita.Data.Date != partita.Data.Date ||
+                existingPartita.OraInizio != partita.OraInizio || existingPartita.Durata != partita.Durata;
+            if (changesSlot && !existingPartita.IsDeleted)
+            {
+                var slotError = await BookingSlotGuard.CheckAsync(_dbContext, partita.Data, partita.OraInizio, partita.Durata, id);
+                if (slotError != null)
+                {
+                    await bookingTransaction.RollbackAsync();
+                    ModelState.AddModelError(nameof(Partita.OraInizio), slotError);
+                    await PopulateListinoOptionsAsync(partita.Listino);
+                    return View(partita);
+                }
+            }
 
             // 👇 forza UTC anche qui
             existingPartita.Data = DateTime.SpecifyKind(partita.Data.Date, DateTimeKind.Utc);
@@ -447,6 +473,7 @@ namespace Full_Metal_Paintball_Carmagnola.Controllers
             try
             {
                 await _dbContext.SaveChangesAsync();
+                await bookingTransaction.CommitAsync();
             }
             catch (DbUpdateConcurrencyException)
             {

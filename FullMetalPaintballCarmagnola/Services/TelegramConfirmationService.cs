@@ -12,7 +12,11 @@ public sealed record TelegramConfirmationResult(string Code,int? BookingId=null)
 public sealed class TelegramConfirmationService(TesseramentoDbContext db,TimeProvider clock)
 {
     // Internal service only. Caller authorization must be enforced by TG08B.
-    public async Task<TelegramConfirmationResult> ConfirmAsync(Guid match,TelegramConfirmationRequest request,
+    // Disabled until multi-field booking policy is integrated; no caller can create a booking through this service.
+    public Task<TelegramConfirmationResult> ConfirmAsync(Guid match,TelegramConfirmationRequest request,long communityChat,long staffChat,CancellationToken ct=default)
+        => Task.FromResult(new TelegramConfirmationResult("manual_booking_required"));
+
+    private async Task<TelegramConfirmationResult> ConfirmLegacyAsync(Guid match,TelegramConfirmationRequest request,
         long communityChat,long staffChat,CancellationToken ct=default)
     {
         if(match==Guid.Empty||string.IsNullOrWhiteSpace(request.ReferenceName)||request.ReferenceName.Length>150||
