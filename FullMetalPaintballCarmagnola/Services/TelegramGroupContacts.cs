@@ -30,6 +30,27 @@ public static class TelegramGroupContacts
             """,ct);
     }
 
+    // Persist an explicit refusal even when the group is waiting, so a later
+    // quantity change or automatic promotion cannot re-enable sharing.
+    public static async Task DisableOnConfirmationAsync(TesseramentoDbContext db,Guid match,long user,CancellationToken ct)
+    {
+        await db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock(714620023)",ct);
+        await db.Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO telegram_community.audit_log(match_id,actor_telegram_id,event_type)
+            SELECT {match},{user},'group_contact_off'
+            WHERE EXISTS(SELECT 1 FROM telegram_community.participants p
+                JOIN telegram_community.matches m ON m.id=p.match_id
+                JOIN telegram_community.users u ON u.telegram_user_id=p.telegram_user_id
+                WHERE p.match_id={match} AND p.telegram_user_id={user}
+                AND p.state IN ('active','waiting') AND NOT u.blocked
+                AND m.status IN ('forming','pending_staff') AND NOT m.booking_review_required)
+            AND COALESCE((SELECT event_type FROM telegram_community.audit_log
+                WHERE match_id={match} AND actor_telegram_id={user}
+                AND event_type IN ('group_contact_on','group_contact_off')
+                ORDER BY id DESC LIMIT 1),'')<>'group_contact_off'
+            """,ct);
+    }
+
     private sealed record Representative(long Id,int Quantity,bool Organizer,bool OptedIn);
     public static async Task<(string Text,List<TelegramWizardButton[]> Rows)> RenderAsync(
         TesseramentoDbContext db,TelegramWizardInput input,TimeProvider clock,CancellationToken ct)
