@@ -48,7 +48,7 @@ public sealed class TelegramMembership(HttpClient http) : ITelegramMembership
 }
 
 public sealed record TelegramWizardInput(long UpdateId, long UserId, Guid? Revision, string Action, string? Value, string? CallbackId);
-public sealed record TelegramWizardButton(string text, string callback_data);
+public sealed record TelegramWizardButton(string text, [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? callback_data, [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? url=null);
 
 public sealed class TelegramPrivateWizard(TesseramentoDbContext db, TelegramProposalService proposals,
     TelegramAvailabilityService availability, ITelegramMembership membership, TimeProvider clock, TelegramParticipationService? participation=null)
@@ -79,10 +79,13 @@ public sealed class TelegramPrivateWizard(TesseramentoDbContext db, TelegramProp
             !P(message,"chat",out var chat)||S(chat,"type")!="private"||!L(chat,"id",out var chatId)||chatId!=user) return false;
         if(!isCallback)
         {
+            if(raw!=null && raw.StartsWith("/start match_",StringComparison.Ordinal) && Guid.TryParseExact(raw[13..],"N",out var directMatch))
+            { input=new(update,user,directMatch,"join_v","",null); return true; }
             if(raw is not ("/start" or "/crea" or "/start@FullMetalPaintballBot" or "/partite" or "/miepartite" or "/start partite" or "/privacy")) return false;
-            input=new(update,user,null,raw is "/partite" or "/start partite"?"browse":raw=="/miepartite"?"mine":raw=="/privacy"?"privacy":"start",null,null); return true;
+            input=new(update,user,null,raw is "/partite" or "/start partite"?"browse":raw=="/miepartite"?"mine":raw=="/privacy"?"privacy":raw=="/crea"?"start":"menu",null,null); return true;
         }
         if(raw==null||Encoding.UTF8.GetByteCount(raw)>64) return false;
+        if(raw is "menu:create" or "menu:home" or "menu:help" or "menu:privacy") { input=new(update,user,null,raw switch {"menu:create"=>"start","menu:help"=>"help","menu:privacy"=>"privacy",_=>"menu"},null,callback); return true; }
         var parts=raw.Split(':',4);
         if(parts.Length==4 && parts[0]=="j" && Guid.TryParseExact(parts[1],"N",out var match) && parts[2] is "v" or "q" or "x" or "b" or "m")
         {
@@ -116,7 +119,26 @@ public sealed class TelegramPrivateWizard(TesseramentoDbContext db, TelegramProp
         string message;
         List<TelegramWizardButton[]> rows=[];
         if(input.Action=="privacy") message=TelegramPrivacyService.Notice;
-        else if(!member) message="Per creare una partita devi essere membro della Community Full Metal Paintball.";
+        else if(!member)
+        {
+            message="👋 Benvenuto! Per partecipare entra prima nella Community Full Metal Paintball, poi verifica l'iscrizione.";
+            if(settings.SafeInviteUrl is string invite) rows.Add([new("👥 Entra nella Community",null,invite)]);
+            else message+="\nChiedi il link di invito allo staff.";
+            rows.Add([new("✅ Sono entrato, continua","menu:home")]);
+        }
+        else if(input.Action is "menu" or "help")
+        {
+            var blocked=await db.Database.SqlQuery<long>($"SELECT count(*) AS \"Value\" FROM telegram_community.users WHERE telegram_user_id={input.UserId} AND blocked").SingleAsync(ct);
+            if(blocked>0) message="Accesso non disponibile. Contatta lo staff.";
+            else
+            {
+                message="🎯 Benvenuto nella Full Metal Paintball Community!\nOrganizza una partita o unisciti ad altri giocatori.\n1. Scegli una proposta o creane una.\n2. Indica quanti giocatori porti.\n3. Con almeno 8 giocatori lo staff organizza caparra e conferma. Massimo 16.\nLe proposte sotto soglia scadono 24 ore prima. Nessuna prenotazione è automatica. Per Kids il referente deve essere maggiorenne.";
+                rows.Add([new("➕ Organizza una partita","menu:create")]);
+                rows.Add([new("🔎 Trova una partita","j:"+Guid.Empty.ToString("N")+":b:0")]);
+                rows.Add([new("👥 Le mie partite","j:"+Guid.Empty.ToString("N")+":m:0")]);
+                rows.Add([new("ℹ️ Come funziona","menu:help"),new("🔒 Privacy","menu:privacy")]);
+            }
+        }
         else if(input.Action is "browse" or "mine" || input.Action.StartsWith("join_",StringComparison.Ordinal))
         {
             (message,rows)=await RenderParticipationAsync(input,settings,ct);
@@ -142,7 +164,7 @@ public sealed class TelegramPrivateWizard(TesseramentoDbContext db, TelegramProp
                 message=string.IsNullOrEmpty(message)?screen.Text:message+"\n\n"+screen.Text;
                 rows=screen.Rows;
             }
-            if(string.IsNullOrEmpty(message)) message="Invia /start per creare o riprendere una proposta.";
+            if(string.IsNullOrEmpty(message)) message="Invia /crea per creare o riprendere una proposta.";
             if(input.Action=="start")message+="\n\nInformazioni sul trattamento dei dati: /privacy.";
             if(result.Code!="blocked") { rows.Add([new("Partite disponibili","j:"+Guid.Empty.ToString("N")+":b:0")]); rows.Add([new("Le mie partite","j:"+Guid.Empty.ToString("N")+":m:0")]); }
         }
@@ -300,9 +322,9 @@ public sealed class TelegramPrivateWizard(TesseramentoDbContext db, TelegramProp
                 text=$"Riepilogo proposta\nCategoria: {d.Category}\nFormula: {d.PricingCode}\nQuando: {local.ToString("dddd dd/MM/yyyy HH:mm",Italian)}\nDurata: {d.DurationMinutes} minuti\nPrezzo: {d.PricePerPlayer:0.00} € a persona\nGiocatori: {d.Quantity}/16\nNon è una prenotazione. La conferma spetta allo staff.";
                 Add("Conferma proposta","y"); break;
             case "published":
-                return ("Proposta registrata. Per crearne un'altra invia /start.",rows);
+                return ("Proposta registrata. Per crearne un'altra invia /crea.",rows);
             default:
-                return ("Bozza annullata. Invia /start per ricominciare.",rows);
+                return ("Bozza annullata. Invia /crea per ricominciare.",rows);
         }
         Add("Annulla bozza","x");
         return (text,rows);
