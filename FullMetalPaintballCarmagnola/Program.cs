@@ -95,6 +95,7 @@ builder.Services.AddHttpClient<ITelegramDelivery,TelegramDelivery>(client =>
 {
     client.Timeout=TimeSpan.FromSeconds(8);
 }).RemoveAllLoggers();
+builder.Services.AddSingleton<TelegramOutboxWakeup>();
 builder.Services.AddHostedService<TelegramCommunityWorker>();
 builder.Services.AddHttpClient<ITelegramMembership, TelegramMembership>(client =>
 {
