@@ -163,7 +163,7 @@ public sealed class TelegramPrivateWizard(TesseramentoDbContext db, TelegramProp
                 var screen=await RenderAsync(d,input.Action=="page"&&input.Revision==d.Revision?input.Value:null,ct);
                 message=string.IsNullOrEmpty(message)?screen.Text:message+"\n\n"+screen.Text;
                 rows=screen.Rows;
-                if(d.PublishedMatchId is Guid published && d.Step=="published") rows.Add([new("Autorizza contatto Staff","j:"+published.ToString("N")+":s:")]);
+                if(d.PublishedMatchId is Guid published && d.Step=="published") { message+="\nPer concordare caparra e conferma puoi autorizzare lo staff a contattarti su Telegram (condivisione del tuo ID nel gruppo riservato)."; rows.Add([new("Autorizza contatto Staff","j:"+published.ToString("N")+":s:")]); }
             }
             if(string.IsNullOrEmpty(message)) message="Invia /crea per creare o riprendere una proposta.";
             if(input.Action=="start")message+="\n\nInformazioni sul trattamento dei dati: /privacy.";
@@ -325,7 +325,7 @@ public sealed class TelegramPrivateWizard(TesseramentoDbContext db, TelegramProp
             if((status is "forming" or "pending_staff" or "confirmed") && clock.GetUtcNow()<new DateTimeOffset(r.GetDateTime(2)))
             {
                 if(r.GetInt64(13)==input.UserId)
-                    rows.Add([new("Autorizza contatto Staff",Button(id,"s"))]);
+                    rows.Add([new("Autorizza Staff (condividi ID)",Button(id,"s"))]);
                 else if(state=="active")
                     rows.Add([new("Chiedi contatto (condividi il tuo ID)",Button(id,"r"))]);
             }
