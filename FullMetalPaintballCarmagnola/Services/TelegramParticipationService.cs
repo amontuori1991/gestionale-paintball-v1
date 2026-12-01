@@ -110,7 +110,7 @@ public sealed class TelegramParticipationService(TesseramentoDbContext db, TimeP
         await Exec("UPDATE telegram_community.matches SET status=@s,updated_at=now() WHERE id=@m",("s",newStatus),("m",match));
         await Exec("INSERT INTO telegram_community.audit_log(match_id,actor_telegram_id,event_type) VALUES (@m,@u,@e)",("m",match),("u",user),("e","participation_"+next));
         await Notify(communityChat,"participation_changed",new{matchId=match,participants=count,capacity,status=newStatus});
-        if(status!=newStatus) await Notify(staffChat,"threshold_changed",new{matchId=match,participants=count,status=newStatus});
+        if(status!=newStatus || status=="pending_staff" || newStatus=="pending_staff") await Notify(staffChat,"threshold_changed",new{matchId=match,participants=count,status=newStatus});
         if(owned!=null) await owned.CommitAsync(ct);
         return new(next,count,newStatus);
     }
