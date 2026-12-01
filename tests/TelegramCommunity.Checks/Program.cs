@@ -131,6 +131,7 @@ try
     await TelegramAvailabilityChecks.Run(db, conn);
     await TelegramProposalChecks.Run(db, conn);
     await TelegramPrivateWizardChecks.Run(db, conn);
+    await TelegramContactLinksChecks.Run();
     await TelegramParticipationChecks.Run(db, conn);
     await TelegramExpiryChecks.Run(db, conn);
     await TelegramOutboxChecks.Run(db, conn);
