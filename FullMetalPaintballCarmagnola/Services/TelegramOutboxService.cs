@@ -305,6 +305,7 @@ public sealed class TelegramCommunityWorker(IServiceScopeFactory scopes,IOptions
 
     private async Task MaintenanceLoop(CancellationToken ct)
     {
+        var nextRetention=DateTimeOffset.MinValue;
         while(!ct.IsCancellationRequested)
         {
             var settings=options.Value;
@@ -319,7 +320,14 @@ public sealed class TelegramCommunityWorker(IServiceScopeFactory scopes,IOptions
                         var expired=await scope.ServiceProvider.GetRequiredService<TelegramExpiryService>().ExpireAsync(settings.CommunityChatId,settings.StaffChatId,25,ct);
                         var reconciled=await scope.ServiceProvider.GetRequiredService<TelegramBookingSyncService>().ReconcileAsync(settings.CommunityChatId,settings.StaffChatId,25,ct);
                         if(expired>0 || reconciled>0) wakeup.Notify();
-                        await scope.ServiceProvider.GetRequiredService<TelegramPrivacyService>().PruneAsync(ct);
+                        var privacy=scope.ServiceProvider.GetRequiredService<TelegramPrivacyService>();
+                        await privacy.PruneAsync(ct);
+                        if(DateTimeOffset.UtcNow>=nextRetention)
+                        {
+                            nextRetention=DateTimeOffset.UtcNow.AddHours(1);
+                            var removed=await privacy.PruneHistoryAsync(ct);
+                            logger.LogInformation("Telegram retention cycle: {Removed} historical rows removed.",removed);
+                        }
                     }
                 }
                 catch(OperationCanceledException) when(ct.IsCancellationRequested){break;}
