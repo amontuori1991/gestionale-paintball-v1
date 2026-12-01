@@ -168,6 +168,7 @@ public sealed class TelegramPrivateWizard(TesseramentoDbContext db, TelegramProp
             if(input.Action=="start")message+="\n\nInformazioni sul trattamento dei dati: /privacy.";
             if(result.Code!="blocked") { rows.Add([new("Partite disponibili","j:"+Guid.Empty.ToString("N")+":b:0")]); rows.Add([new("Le mie partite","j:"+Guid.Empty.ToString("N")+":m:0")]); }
         }
+        if(!rows.Any(row=>row.Any(button=>button.callback_data=="menu:home"))) rows.Add([new("Menu principale","menu:home")]);
         var payload=JsonSerializer.Serialize(new{ text=message, reply_markup=new{inline_keyboard=rows}, callback_query_id=input.CallbackId });
         await db.Database.ExecuteSqlInterpolatedAsync($"""
             INSERT INTO telegram_community.notifications(id,chat_id,dedupe_key,kind,payload)
@@ -249,11 +250,13 @@ public sealed class TelegramPrivateWizard(TesseramentoDbContext db, TelegramProp
             var nav=mine?"m":"b";
             if(page>0)rows.Add([new("◀ Precedenti",Button(Guid.Empty,nav,(page-1).ToString()))]);
             if(more&&page<100)rows.Add([new("Successivi ▶",Button(Guid.Empty,nav,(page+1).ToString()))]);
+            rows.Add([new("Menu principale","menu:home")]);
             return (n==0?"Nessuna partita disponibile.":mine?"Le tue partite":"Proposte disponibili — non sono prenotazioni confermate.",rows);
         }
         await using(var cmd=Command("""
             SELECT m.category,m.pricing_code,m.starts_at,m.duration_minutes,m.price_per_player,m.active_count,m.capacity,CASE WHEN m.status='confirmed' AND m.booking_review_required THEN 'review' ELSE m.status END,m.deadline_at,
-                COALESCE(p.state,''),COALESCE(p.quantity,0),COALESCE(p.revision,0)
+                COALESCE(p.state,''),COALESCE(p.quantity,0),COALESCE(p.revision,0),
+                (SELECT COALESCE(sum(quantity),0)::int FROM telegram_community.participants w WHERE w.match_id=m.id AND w.state='waiting')
             FROM telegram_community.matches m LEFT JOIN telegram_community.participants p ON p.match_id=m.id AND p.telegram_user_id=@u
             WHERE m.id=@m
             """))
@@ -263,7 +266,7 @@ public sealed class TelegramPrivateWizard(TesseramentoDbContext db, TelegramProp
             var when=TimeZoneInfo.ConvertTime(new DateTimeOffset(r.GetDateTime(2)),TelegramAvailabilityService.RomeZone);
             var status=r.GetString(7);var state=r.GetString(9);var quantity=r.GetInt32(10);var version=r.GetInt64(11).ToString(CultureInfo.InvariantCulture);
             var label=status switch {"forming"=>"In formazione","pending_staff"=>"In attesa staff","confirmed"=>"Confermata","expired"=>"Scaduta","cancelled"=>"Annullata","review"=>"Conferma sospesa: contatta lo staff","completed"=>"Conclusa",_=>status};
-            var text=$"{r.GetString(0)} — {r.GetString(1)}\n{when:dd/MM/yyyy HH:mm} — {r.GetInt32(3)} min\n{r.GetDecimal(4).ToString("0.00",Italian)} € a persona\nGiocatori: {r.GetInt32(5)}/{r.GetInt32(6)}\n{label}";
+            var text=$"🎯 {r.GetString(0)} — {TelegramPresentation.Formula(r.GetString(1))}\n📅 {TelegramPresentation.When(new DateTimeOffset(r.GetDateTime(2)),r.GetInt32(3))}\n💶 {TelegramPresentation.Price(r.GetDecimal(4))}\n{TelegramPresentation.Players(r.GetInt32(5),r.GetInt32(6),r.GetInt32(12))}\n{label}";
             if(status=="review")text="La prenotazione è stata modificata. Orario e condizioni precedenti non sono confermati. Contatta lo staff.";
             if(state is "active" or "waiting")text+=$"\nIl tuo gruppo: {quantity} ({(state=="active"?"aderente":"lista d'attesa")})";
             var id=input.Revision!.Value;
@@ -271,12 +274,13 @@ public sealed class TelegramPrivateWizard(TesseramentoDbContext db, TelegramProp
             {
                 if(clock.GetUtcNow()<new DateTimeOffset(r.GetDateTime(8)))
                 {
-                    text+="\nScegli il numero TOTALE dei tuoi giocatori.";
+                    text+="\n⏰ Adesioni entro "+TelegramPresentation.Deadline(new DateTimeOffset(r.GetDateTime(8)))+".\nScegli il numero TOTALE dei tuoi giocatori.";
                     for(int i=1;i<=16;i+=4)rows.Add(Enumerable.Range(i,4).Select(n=>new TelegramWizardButton(n.ToString(),Button(id,"q",version+","+n.ToString(CultureInfo.InvariantCulture)))).ToArray());
                 }
                 if((state is "active" or "waiting")&&clock.GetUtcNow()<new DateTimeOffset(r.GetDateTime(2)))rows.Add([new("Rinuncia al gruppo",Button(id,"x",version+",0"))]);
             }
             rows.Add([new("Torna alle partite",Button(Guid.Empty,"b","0"))]);
+            rows.Add([new("Menu principale","menu:home")]);
             return (string.IsNullOrEmpty(notice)?text:notice+"\n\n"+text,rows);
         }
     }
@@ -319,7 +323,7 @@ public sealed class TelegramPrivateWizard(TesseramentoDbContext db, TelegramProp
                 break;
             case "review":
                 var local=TimeZoneInfo.ConvertTime(d.StartsAt!.Value,TelegramAvailabilityService.RomeZone);
-                text=$"Riepilogo proposta\nCategoria: {d.Category}\nFormula: {d.PricingCode}\nQuando: {local.ToString("dddd dd/MM/yyyy HH:mm",Italian)}\nDurata: {d.DurationMinutes} minuti\nPrezzo: {d.PricePerPlayer:0.00} € a persona\nGiocatori: {d.Quantity}/16\nNon è una prenotazione. La conferma spetta allo staff.";
+                text=$"Riepilogo proposta\nCategoria: {d.Category}\nFormula: {TelegramPresentation.Formula(d.PricingCode)}\nQuando: {local.ToString("dddd dd/MM/yyyy HH:mm",Italian)}\nDurata: {d.DurationMinutes} minuti\nPrezzo: {d.PricePerPlayer:0.00} € a persona\n{TelegramPresentation.Players(d.Quantity!.Value,16)}\nAdesioni entro {TelegramPresentation.Deadline(d.StartsAt.Value.AddHours(-24))}.\nNon è una prenotazione. Caparra e conferma spettano allo staff.";
                 Add("Conferma proposta","y"); break;
             case "published":
                 return ("Proposta registrata. Per crearne un'altra invia /crea.",rows);
