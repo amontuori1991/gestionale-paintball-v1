@@ -12,6 +12,10 @@ public sealed class TelegramWebhookSettings
     public bool DeliveryEnabled { get; set; }
     public bool CanDeliver => IsReady && DeliveryEnabled && BotToken != null && System.Text.RegularExpressions.Regex.IsMatch(BotToken, @"^[0-9]+:[A-Za-z0-9_-]+$");
     public string? BotToken { get; set; }
+    public string? CommunityInviteUrl { get; set; }
+    public string? AdminUrl { get; set; }
+    public string? SafeInviteUrl => Uri.TryCreate(CommunityInviteUrl,UriKind.Absolute,out var u) && u.Scheme=="https" && u.Host=="t.me" && (u.AbsolutePath.StartsWith("/+",StringComparison.Ordinal) || u.AbsolutePath.StartsWith("/joinchat/",StringComparison.Ordinal)) ? u.AbsoluteUri : null;
+    public string? SafeAdminUrl => Uri.TryCreate(AdminUrl,UriKind.Absolute,out var u) && u.Scheme=="https" ? u.AbsoluteUri : null;
     public string? WebhookSecret { get; set; }
     public long CommunityChatId { get; set; }
     public long StaffChatId { get; set; }
