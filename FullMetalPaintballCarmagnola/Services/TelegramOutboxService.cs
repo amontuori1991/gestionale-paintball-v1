@@ -247,11 +247,20 @@ public sealed class TelegramOutboxService(TesseramentoDbContext db,ITelegramDeli
         return processed;
     }
 }
+// Coalescing wake-up; durable outbox and periodic polling remain authoritative.
+public sealed class TelegramOutboxWakeup
+{
+    private readonly SemaphoreSlim signal = new(0,1);
+    public void Notify() { try { signal.Release(); } catch(SemaphoreFullException) {} }
+    public Task<bool> WaitAsync(CancellationToken ct) => signal.WaitAsync(TimeSpan.FromSeconds(15),ct);
+}
+
 public sealed class TelegramCommunityWorker(IServiceScopeFactory scopes,IOptions<TelegramWebhookSettings> options,
-    ILogger<TelegramCommunityWorker> logger):BackgroundService
+    ILogger<TelegramCommunityWorker> logger,TelegramOutboxWakeup wakeup):BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        var nextMaintenance = DateTimeOffset.MinValue;
         while(!stoppingToken.IsCancellationRequested)
         {
             var settings=options.Value;
@@ -266,15 +275,22 @@ public sealed class TelegramCommunityWorker(IServiceScopeFactory scopes,IOptions
                         await Task.Delay(TimeSpan.FromSeconds(15),stoppingToken);
                         continue;
                     }
-                    await scope.ServiceProvider.GetRequiredService<TelegramExpiryService>().ExpireAsync(settings.CommunityChatId,settings.StaffChatId,25,stoppingToken);
-                    await scope.ServiceProvider.GetRequiredService<TelegramBookingSyncService>().ReconcileAsync(settings.CommunityChatId,settings.StaffChatId,25,stoppingToken);
-                    await scope.ServiceProvider.GetRequiredService<TelegramOutboxService>().DrainAsync(settings,10,stoppingToken);
-                    await scope.ServiceProvider.GetRequiredService<TelegramPrivacyService>().PruneAsync(stoppingToken);
+                    var outbox=scope.ServiceProvider.GetRequiredService<TelegramOutboxService>();
+                    var processed=await outbox.DrainAsync(settings,10,stoppingToken);
+                    if(DateTimeOffset.UtcNow>=nextMaintenance)
+                    {
+                        await scope.ServiceProvider.GetRequiredService<TelegramExpiryService>().ExpireAsync(settings.CommunityChatId,settings.StaffChatId,25,stoppingToken);
+                        await scope.ServiceProvider.GetRequiredService<TelegramBookingSyncService>().ReconcileAsync(settings.CommunityChatId,settings.StaffChatId,25,stoppingToken);
+                        await scope.ServiceProvider.GetRequiredService<TelegramPrivacyService>().PruneAsync(stoppingToken);
+                        nextMaintenance=DateTimeOffset.UtcNow.AddSeconds(15);
+                        processed+=await outbox.DrainAsync(settings,10,stoppingToken);
+                    }
+                    if(processed>=10) wakeup.Notify();
                 }
                 catch(OperationCanceledException) when(stoppingToken.IsCancellationRequested){break;}
                 catch(Exception){logger.LogWarning("Telegram worker cycle failed; inspect database and configuration.");}
             }
-            await Task.Delay(TimeSpan.FromSeconds(15),stoppingToken);
+            await wakeup.WaitAsync(stoppingToken);
         }
     }
 }
