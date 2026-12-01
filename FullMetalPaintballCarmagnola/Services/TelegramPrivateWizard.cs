@@ -201,12 +201,14 @@ public sealed class TelegramPrivateWizard(TesseramentoDbContext db, TelegramProp
         if(action is "join_r" or "join_s")
         {
             if(input.Revision==null || input.Revision==Guid.Empty) return ("Proposta non trovata.",rows);
+            await db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock(714620023)",ct);
             long organizer;
             bool participant;
             await using(var contact=Command("""
                 SELECT m.organizer_id, EXISTS(SELECT 1 FROM telegram_community.participants p WHERE p.match_id=m.id AND p.telegram_user_id=@u AND p.state='active')
                 FROM telegram_community.matches m JOIN telegram_community.users u ON u.telegram_user_id=m.organizer_id
-                WHERE m.id=@m AND m.starts_at>@now AND m.status IN ('forming','pending_staff','confirmed') AND NOT u.blocked
+                WHERE m.id=@m AND m.starts_at>@now AND m.status IN ('forming','pending_staff','confirmed') AND NOT u.blocked AND NOT EXISTS(SELECT 1 FROM telegram_community.users a WHERE a.telegram_user_id=@u AND a.blocked)
+                FOR UPDATE OF m
                 """))
             await using(var reader=await contact.ExecuteReaderAsync(ct))
             {
@@ -216,7 +218,7 @@ public sealed class TelegramPrivateWizard(TesseramentoDbContext db, TelegramProp
             if(action=="join_r")
             {
                 if(!participant || organizer==input.UserId) return ("Il contatto è riservato ai referenti dei gruppi aderenti.",rows);
-                var contactPayload=JsonSerializer.Serialize(new{ text="Un referente aderente alla tua partita desidera coordinarsi con te. Ha autorizzato il contatto su Telegram. Se vuoi, contattalo; non condividere dati di pagamento nel gruppo. Se il collegamento non funziona, chiedi assistenza allo staff.",
+                var contactPayload=JsonSerializer.Serialize(new{ text="Un referente aderente alla tua partita "+input.Revision.Value.ToString("N")[..8]+" desidera coordinarsi con te. Ha autorizzato il contatto su Telegram. Se vuoi, contattalo; non condividere dati di pagamento nel gruppo. Se il collegamento non funziona, chiedi assistenza allo staff.",
                     reply_markup=new{inline_keyboard=new[]{new[]{new{text="Contatta il partecipante",url="tg://user?id="+input.UserId.ToString(CultureInfo.InvariantCulture)}}}}});
                 var key=$"contact:{input.Revision.Value:N}:{input.UserId}";
                 await db.Database.ExecuteSqlInterpolatedAsync($"""
