@@ -53,14 +53,13 @@ public static class TelegramCommunitySchema
                    AND to_regclass('telegram_community.proposal_drafts') IS NOT NULL
                    AND to_regclass('telegram_community.processed_updates') IS NOT NULL
                    AND to_regclass('telegram_community.delivery_control') IS NOT NULL
+                   AND to_regclass('telegram_community.schema_version') IS NOT NULL
                    AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='telegram_community' AND table_name='matches' AND column_name='booking_review_required')
                    AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='telegram_community' AND table_name='audit_log' AND column_name='staff_actor')
                    AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='telegram_community' AND table_name='participants' AND column_name='revision')
                    AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='telegram_community' AND table_name='matches' AND column_name='booking_checked_at')
                 """,conn);
             if(!(bool)(await check.ExecuteScalarAsync(ct))!)return false;
-            await using var marker=new NpgsqlCommand("SELECT to_regclass('telegram_community.schema_version') IS NOT NULL",conn);
-            if(!(bool)(await marker.ExecuteScalarAsync(ct))!)return false;
             await using var version=new NpgsqlCommand("SELECT version FROM telegram_community.schema_version WHERE singleton",conn);
             return await version.ExecuteScalarAsync(ct) is int installed && installed==CurrentVersion;
         }

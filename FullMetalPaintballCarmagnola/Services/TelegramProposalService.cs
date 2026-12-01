@@ -13,7 +13,7 @@ public sealed record TelegramProposalDraft(long UserId, Guid Revision, string St
     int? DurationMinutes, DateOnly? LocalDate, DateTimeOffset? StartsAt, int? Quantity,
     Guid? PublishedMatchId);
 
-public sealed record TelegramProposalResult(string Code, TelegramProposalDraft? Draft = null);
+public sealed record TelegramProposalResult(string Code, TelegramProposalDraft? Draft = null, IReadOnlyList<TelegramAvailableSlot>? Slots = null);
 
 public sealed class TelegramProposalService(TesseramentoDbContext db,
     TelegramAvailabilityService availability, TimeProvider clock)
@@ -65,6 +65,7 @@ public sealed class TelegramProposalService(TesseramentoDbContext db,
         }
 
         var d=await Load();
+        IReadOnlyList<TelegramAvailableSlot>? renderedSlots=null;
         if(action=="start")
         {
             if(d is not null && d.Step is not ("published" or "cancelled"))
@@ -97,6 +98,7 @@ public sealed class TelegramProposalService(TesseramentoDbContext db,
                         System.Globalization.DateTimeStyles.None,out var date)) return new("invalid_date",d);
                     var slots=await availability.GetProposalSlotsAsync(date,d.Category!,d.PricingCode!,ct);
                     if(slots.Count==0) return new("unavailable",d);
+                    renderedSlots=slots;
                     d=d with {LocalDate=date,Step="slot"}; break;
                 }
                 case "slot" when d.Step=="slot":
@@ -216,6 +218,6 @@ public sealed class TelegramProposalService(TesseramentoDbContext db,
             ("date",d.LocalDate,NpgsqlDbType.Date),("start",d.StartsAt,NpgsqlDbType.TimestampTz),
             ("q",d.Quantity,NpgsqlDbType.Integer),("mid",d.PublishedMatchId,NpgsqlDbType.Uuid));
         await Commit();
-        return new(d.Step=="published"?"published":action=="publish"?"recheck_required":"ok",d);
+        return new(d.Step=="published"?"published":action=="publish"?"recheck_required":"ok",d,renderedSlots);
     }
 }

@@ -60,7 +60,7 @@ public sealed class TelegramDelivery(HttpClient http):ITelegramDelivery
         {if(ct.IsCancellationRequested)throw;return new("uncertain");}
     }
 }
-public sealed class TelegramOutboxService(TesseramentoDbContext db,ITelegramDelivery delivery,TimeProvider clock,bool ownsContext=false):IDisposable,IAsyncDisposable
+public sealed class TelegramOutboxService(TesseramentoDbContext db,ITelegramDelivery delivery,TimeProvider clock,bool ownsContext=false, ILogger<TelegramOutboxService>? logger=null):IDisposable,IAsyncDisposable
 {
     public void Dispose(){if(ownsContext)db.Dispose();}
     public async ValueTask DisposeAsync(){if(ownsContext)await db.DisposeAsync();}
@@ -100,7 +100,7 @@ public sealed class TelegramOutboxService(TesseramentoDbContext db,ITelegramDeli
         for(int i=0;i<limit;i++)
         {
             var now=clock.GetUtcNow();
-            Guid id=Guid.Empty;Guid? match=null;long chat=0;string kind="",payload="";int attempts=0;
+            Guid id=Guid.Empty;Guid? match=null;long chat=0;string kind="",payload="";int attempts=0;DateTimeOffset created=now;
             bool found=false;
             await using(var tx=await db.Database.BeginTransactionAsync(ct))
             {
@@ -124,26 +124,27 @@ public sealed class TelegramOutboxService(TesseramentoDbContext db,ITelegramDeli
                     AND EXISTS(SELECT 1 FROM telegram_community.users u WHERE u.telegram_user_id=n.chat_id AND u.blocked)
                     """,ct);
                 await using(var cmd=new NpgsqlCommand("""
-                    SELECT id,match_id,chat_id,kind,payload::text,attempts
+                    SELECT id,match_id,chat_id,kind,payload::text,attempts,created_at
                     FROM telegram_community.notifications
                     WHERE state='pending' AND next_attempt_at<=@now
                     AND (chat_id<0 OR kind IN ('privacy_reply','proposal_confirmed','booking_review_required','booking_cancelled','proposal_cancelled','proposal_expired') OR NOT EXISTS(SELECT 1 FROM telegram_community.users u WHERE u.telegram_user_id=notifications.chat_id AND u.blocked))
-                    AND (match_id IS NULL OR chat_id<>@community OR NOT EXISTS(
+                    AND (match_id IS NULL OR chat_id NOT IN (@community,@staff) OR NOT EXISTS(
                         SELECT 1 FROM telegram_community.notifications prior
                         WHERE prior.match_id=notifications.match_id AND prior.chat_id=notifications.chat_id
                           AND prior.id<>notifications.id AND
                           (prior.state='sending' OR (prior.state='pending' AND (prior.created_at,prior.id)<(notifications.created_at,notifications.id)))))
                     
-                    ORDER BY created_at,id LIMIT 1 FOR UPDATE SKIP LOCKED
+                    ORDER BY CASE WHEN kind IN ('wizard_reply','privacy_reply') THEN 0 ELSE 1 END,created_at,id LIMIT 1 FOR UPDATE SKIP LOCKED
                     """,conn,tr))
                 {
                     cmd.Parameters.AddWithValue("now",now);
                     cmd.Parameters.AddWithValue("community",settings.CommunityChatId);
+                    cmd.Parameters.AddWithValue("staff",settings.StaffChatId);
                     await using var r=await cmd.ExecuteReaderAsync(ct);
                     if(await r.ReadAsync(ct))
                     {
                     found=true;
-                    id=r.GetGuid(0);match=r.IsDBNull(1)?null:r.GetGuid(1);chat=r.GetInt64(2);kind=r.GetString(3);payload=r.GetString(4);attempts=r.GetInt32(5)+1;
+                    id=r.GetGuid(0);match=r.IsDBNull(1)?null:r.GetGuid(1);chat=r.GetInt64(2);kind=r.GetString(3);payload=r.GetString(4);attempts=r.GetInt32(5)+1;created=new DateTimeOffset(r.GetDateTime(6));
                     }
                 }
                 if(!found)
@@ -157,6 +158,7 @@ public sealed class TelegramOutboxService(TesseramentoDbContext db,ITelegramDeli
                     """,ct);
                 await tx.CommitAsync(ct);
             }
+            var deliveryTimer=System.Diagnostics.Stopwatch.StartNew();
             TelegramDeliveryResult result;
             try
             {
@@ -179,14 +181,19 @@ public sealed class TelegramOutboxService(TesseramentoDbContext db,ITelegramDeli
                     {
                         var conn=(NpgsqlConnection)db.Database.GetDbConnection();
                         await using var cmd=new NpgsqlCommand("""
-                            SELECT category,pricing_code,starts_at,duration_minutes,price_per_player,active_count,capacity,status,booking_review_required,community_message_id
-                            FROM telegram_community.matches WHERE id=@m
+                            SELECT category,pricing_code,starts_at,duration_minutes,price_per_player,active_count,capacity,status,booking_review_required,community_message_id,deadline_at,
+                                (SELECT COALESCE(sum(quantity),0)::int FROM telegram_community.participants p WHERE p.match_id=m.id AND p.state='waiting'),
+                                (SELECT telegram_message_id FROM telegram_community.notifications n WHERE n.match_id=m.id AND n.chat_id=@staff AND n.state='sent' AND n.telegram_message_id IS NOT NULL ORDER BY n.created_at,n.id LIMIT 1),m.organizer_id,
+                                EXISTS(SELECT 1 FROM telegram_community.notifications n WHERE n.match_id=m.id AND n.chat_id=@staff AND n.dedupe_key='staff-contact:'||replace(m.id::text,'-',''))
+                            FROM telegram_community.matches m WHERE id=@m
                             """,conn);
                         cmd.Parameters.AddWithValue("m",match.Value);
+                        cmd.Parameters.AddWithValue("staff",settings.StaffChatId);
                         await using var r=await cmd.ExecuteReaderAsync(ct);
                         if(await r.ReadAsync(ct))
                         {
                             if(chat==settings.CommunityChatId && !r.IsDBNull(9))editId=r.GetInt64(9);
+                            if(chat==settings.StaffChatId && !r.IsDBNull(12))editId=r.GetInt64(12);
                             var status=r.GetString(7);
                             if(status=="confirmed"&&r.GetBoolean(8))status="review";
                             var label=status switch {"forming"=>"In formazione","pending_staff"=>"In attesa staff","expired"=>"Scaduta","confirmed"=>"Confermata","cancelled"=>"Annullata","review"=>"Conferma sospesa: contattare lo staff","completed"=>"Conclusa",_=>status};
@@ -197,13 +204,22 @@ public sealed class TelegramOutboxService(TesseramentoDbContext db,ITelegramDeli
                             if(status=="cancelled")title="Proposta Community annullata";
                             if(status=="completed")title="Proposta conclusa (orario previsto terminato)";
                             if(status=="expired")title="Proposta scaduta";
-                            text=$"{title}\n{r.GetString(0)} — {r.GetString(1)}\n{when:dd/MM/yyyy HH:mm} — {r.GetInt32(3)} min\n{r.GetDecimal(4):0.00} € a persona\nGiocatori: {r.GetInt32(5)}/{r.GetInt32(6)}\n{label}";
-                            if(status=="review")text+="\\nData e condizioni riportate sopra sono quelle originali, non confermate. Contatta lo staff.";
+                            text=$"🎯 {title}\n{r.GetString(0)} — {TelegramPresentation.Formula(r.GetString(1))}\n📅 {TelegramPresentation.When(new DateTimeOffset(r.GetDateTime(2)),r.GetInt32(3))}\n💶 {TelegramPresentation.Price(r.GetDecimal(4))}\n{TelegramPresentation.Players(r.GetInt32(5),r.GetInt32(6),r.GetInt32(11))}\n{label}";
+                            if(status=="review")text+="\nData e condizioni riportate sopra sono quelle originali, non confermate. Contatta lo staff.";
                             if(status is "forming" or "pending_staff")
                             {
-                                text+="\nNon è una prenotazione confermata.";
+                                text+="\n⏰ Adesioni entro "+TelegramPresentation.Deadline(new DateTimeOffset(r.GetDateTime(10)))+".\nNon è una prenotazione confermata. Caparra e conferma sono gestite dallo staff.";
                                 if(chat==settings.CommunityChatId)
-                                    markup=JsonSerializer.SerializeToElement(new{inline_keyboard=new[]{new[]{new{text="Apri il bot",url="https://t.me/FullMetalPaintballBot?start=partite"}}}});
+                                    markup=JsonSerializer.SerializeToElement(new{inline_keyboard=new[]{new[]{new{text=r.GetInt32(5)>=r.GetInt32(6)?"Iscriviti alla lista d’attesa":"Partecipa a questa partita",url="https://t.me/FullMetalPaintballBot?start=match_"+match.Value.ToString("N")}}}});
+                            }
+                            if(chat==settings.StaffChatId)
+                            {
+                                List<object[]> staffButtons=[];
+                                if(settings.SafeAdminUrl is string adminUrl) staffButtons.Add([new{text="Apri gestionale",url=adminUrl}]);
+                                if(r.GetBoolean(14) && status is "forming" or "pending_staff" or "confirmed")
+                                    staffButtons.Add([new{text="Contatta organizzatore",url="tg://user?id="+r.GetInt64(13).ToString(System.Globalization.CultureInfo.InvariantCulture)}]);
+                                else if(status is "forming" or "pending_staff") text+="\nContatto organizzatore: autorizzazione non ancora concessa. Il referente può abilitarla dal bot.";
+                                if(staffButtons.Count>0) markup=JsonSerializer.SerializeToElement(new{inline_keyboard=staffButtons});
                             }
                         }
                     }
@@ -241,18 +257,30 @@ public sealed class TelegramOutboxService(TesseramentoDbContext db,ITelegramDeli
                         """,ct);
                 await tx.CommitAsync(ct);
             }
+            logger?.LogInformation("Telegram outbox: {Kind}, queue {QueueMs} ms, delivery {DeliveryMs} ms, {Outcome}",kind,Math.Max(0,(long)(now-created).TotalMilliseconds),deliveryTimer.ElapsedMilliseconds,result.Outcome);
             processed++;
             if(result.Outcome=="retry")break;
         }
         return processed;
     }
 }
-public sealed class TelegramCommunityWorker(IServiceScopeFactory scopes,IOptions<TelegramWebhookSettings> options,
-    ILogger<TelegramCommunityWorker> logger):BackgroundService
+// Coalescing wake-up; durable outbox and periodic polling remain authoritative.
+public sealed class TelegramOutboxWakeup
 {
-    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    private readonly SemaphoreSlim signal = new(0,1);
+    public void Notify() { try { signal.Release(); } catch(SemaphoreFullException) {} }
+    public Task<bool> WaitAsync(CancellationToken ct) => signal.WaitAsync(TimeSpan.FromSeconds(15),ct);
+}
+
+public sealed class TelegramCommunityWorker(IServiceScopeFactory scopes,IOptions<TelegramWebhookSettings> options,
+    ILogger<TelegramCommunityWorker> logger,TelegramOutboxWakeup wakeup):BackgroundService
+{
+    protected override Task ExecuteAsync(CancellationToken stoppingToken)
+        => Task.WhenAll(DispatchLoop(stoppingToken),MaintenanceLoop(stoppingToken));
+
+    private async Task DispatchLoop(CancellationToken ct)
     {
-        while(!stoppingToken.IsCancellationRequested)
+        while(!ct.IsCancellationRequested)
         {
             var settings=options.Value;
             if(settings.CanDeliver)
@@ -261,20 +289,42 @@ public sealed class TelegramCommunityWorker(IServiceScopeFactory scopes,IOptions
                 {
                     using var scope=scopes.CreateScope();
                     var db=scope.ServiceProvider.GetRequiredService<TesseramentoDbContext>();
-                    if(!await TelegramCommunitySchema.IsAvailableAsync(db,stoppingToken))
+                    if(await TelegramCommunitySchema.IsAvailableAsync(db,ct))
                     {
-                        await Task.Delay(TimeSpan.FromSeconds(15),stoppingToken);
-                        continue;
+                        var processed=await scope.ServiceProvider.GetRequiredService<TelegramOutboxService>().DrainAsync(settings,10,ct);
+                        if(processed==10) wakeup.Notify();
                     }
-                    await scope.ServiceProvider.GetRequiredService<TelegramExpiryService>().ExpireAsync(settings.CommunityChatId,settings.StaffChatId,25,stoppingToken);
-                    await scope.ServiceProvider.GetRequiredService<TelegramBookingSyncService>().ReconcileAsync(settings.CommunityChatId,settings.StaffChatId,25,stoppingToken);
-                    await scope.ServiceProvider.GetRequiredService<TelegramOutboxService>().DrainAsync(settings,10,stoppingToken);
-                    await scope.ServiceProvider.GetRequiredService<TelegramPrivacyService>().PruneAsync(stoppingToken);
                 }
-                catch(OperationCanceledException) when(stoppingToken.IsCancellationRequested){break;}
-                catch(Exception){logger.LogWarning("Telegram worker cycle failed; inspect database and configuration.");}
+                catch(OperationCanceledException) when(ct.IsCancellationRequested){break;}
+                catch(Exception){logger.LogWarning("Telegram dispatcher cycle failed; inspect database and configuration.");}
             }
-            await Task.Delay(TimeSpan.FromSeconds(15),stoppingToken);
+            await wakeup.WaitAsync(ct);
+        }
+    }
+
+    private async Task MaintenanceLoop(CancellationToken ct)
+    {
+        while(!ct.IsCancellationRequested)
+        {
+            var settings=options.Value;
+            if(settings.CanDeliver)
+            {
+                try
+                {
+                    using var scope=scopes.CreateScope();
+                    var db=scope.ServiceProvider.GetRequiredService<TesseramentoDbContext>();
+                    if(await TelegramCommunitySchema.IsAvailableAsync(db,ct))
+                    {
+                        var expired=await scope.ServiceProvider.GetRequiredService<TelegramExpiryService>().ExpireAsync(settings.CommunityChatId,settings.StaffChatId,25,ct);
+                        var reconciled=await scope.ServiceProvider.GetRequiredService<TelegramBookingSyncService>().ReconcileAsync(settings.CommunityChatId,settings.StaffChatId,25,ct);
+                        if(expired>0 || reconciled>0) wakeup.Notify();
+                        await scope.ServiceProvider.GetRequiredService<TelegramPrivacyService>().PruneAsync(ct);
+                    }
+                }
+                catch(OperationCanceledException) when(ct.IsCancellationRequested){break;}
+                catch(Exception){logger.LogWarning("Telegram maintenance cycle failed; inspect database and configuration.");}
+            }
+            await Task.Delay(TimeSpan.FromSeconds(15),ct);
         }
     }
 }

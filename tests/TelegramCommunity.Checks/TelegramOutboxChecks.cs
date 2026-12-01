@@ -8,9 +8,11 @@ internal static class TelegramOutboxChecks
     {
         public int Calls;
         public long? LastEditId;
+        public string? LastText;
+        public string? LastMarkup;
         public Queue<TelegramDeliveryResult> Results=new();
         public Task<TelegramDeliveryResult> SendAsync(TelegramWebhookSettings s,long chat,string text,JsonElement? markup,string? callback,CancellationToken ct,long? editMessageId=null)
-        {Calls++;LastEditId=editMessageId;return Task.FromResult(Results.Dequeue());}
+        {Calls++;LastEditId=editMessageId;LastText=text;LastMarkup=markup?.GetRawText();return Task.FromResult(Results.Dequeue());}
     }
     public static async Task Run(TesseramentoDbContext db,NpgsqlConnection conn)
     {
@@ -56,14 +58,14 @@ internal static class TelegramOutboxChecks
         await using(var cmd=new NpgsqlCommand("UPDATE telegram_community.notifications SET state='failed' WHERE state='pending'",conn))await cmd.ExecuteNonQueryAsync();
         Guid match;
         await using(var cmd=new NpgsqlCommand("SELECT id FROM telegram_community.matches WHERE organizer_id=301 LIMIT 1",conn))match=(Guid)(await cmd.ExecuteScalarAsync())!;
-        async Task AddCommunity(string kind)
+        async Task AddCommunity(string kind,long chat=-10001)
         {
             await using var cmd=new NpgsqlCommand("""
                 INSERT INTO telegram_community.notifications(id,match_id,chat_id,dedupe_key,kind,payload)
-                VALUES (@id,@match,-10001,@key,@kind,jsonb_build_object())
+                VALUES (@id,@match,@chat,@key,@kind,jsonb_build_object())
                 """,conn);
             var id=Guid.NewGuid();cmd.Parameters.AddWithValue("id",id);cmd.Parameters.AddWithValue("match",match);
-            cmd.Parameters.AddWithValue("key",id.ToString());cmd.Parameters.AddWithValue("kind",kind);await cmd.ExecuteNonQueryAsync();
+            cmd.Parameters.AddWithValue("key",id.ToString());cmd.Parameters.AddWithValue("kind",kind);cmd.Parameters.AddWithValue("chat",chat);await cmd.ExecuteNonQueryAsync();
         }
         await AddCommunity("proposal_created");fake.Results.Enqueue(new("sent",555));
         await service.DrainAsync(settings);
@@ -74,6 +76,20 @@ internal static class TelegramOutboxChecks
         await AddCommunity("proposal_expired");fake.Results.Enqueue(new("sent",555));
         await service.DrainAsync(settings);
         That(fake.LastEditId==555,"Expiry edits original");
+        await AddCommunity("threshold_changed",-10002);fake.Results.Enqueue(new("sent",777));
+        await service.DrainAsync(settings);
+        That(fake.LastEditId==null,"First staff publication");
+        await AddCommunity("threshold_changed",-10002);fake.Results.Enqueue(new("sent",777));
+        await service.DrainAsync(settings);
+        That(fake.LastEditId==777,"Staff updates original message");
+        That(fake.LastText!.Contains("Lista d'attesa"),"Waiting count displayed");
+        That(TelegramPresentation.Players(2,16,0).Contains("2/8") && TelegramPresentation.Players(16,16,2).Contains("Lista d'attesa: 2"),"Minimum and waiting presentation");
+        var wakeup=new TelegramOutboxWakeup();
+        wakeup.Notify();wakeup.Notify();
+        using(var shortTimeout=new CancellationTokenSource(TimeSpan.FromSeconds(1)))
+        {
+            That(await wakeup.WaitAsync(shortTimeout.Token),"Immediate coalesced wakeup");
+        }
         const long blockedUser=99881234;
         await using(var cmd=new NpgsqlCommand("INSERT INTO telegram_community.users(telegram_user_id) VALUES (99881234)",conn))await cmd.ExecuteNonQueryAsync();
         async Task<Guid> AddPrivate(string kind)

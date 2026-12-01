@@ -89,12 +89,13 @@ builder.Services.AddScoped<TelegramOutboxService>(sp =>
     var db = new TesseramentoDbContext(new DbContextOptionsBuilder<TesseramentoDbContext>()
         .UseNpgsql(target.ConnectionString).Options);
     return new TelegramOutboxService(db, sp.GetRequiredService<ITelegramDelivery>(),
-        sp.GetRequiredService<TimeProvider>(), ownsContext: true);
+        sp.GetRequiredService<TimeProvider>(), ownsContext: true, logger: sp.GetRequiredService<ILogger<TelegramOutboxService>>());
 });
 builder.Services.AddHttpClient<ITelegramDelivery,TelegramDelivery>(client =>
 {
     client.Timeout=TimeSpan.FromSeconds(8);
 }).RemoveAllLoggers();
+builder.Services.AddSingleton<TelegramOutboxWakeup>();
 builder.Services.AddHostedService<TelegramCommunityWorker>();
 builder.Services.AddHttpClient<ITelegramMembership, TelegramMembership>(client =>
 {
