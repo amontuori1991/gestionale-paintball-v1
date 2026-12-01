@@ -37,8 +37,8 @@
                     var local=TimeZoneInfo.ConvertTime(m.Start,TelegramAvailabilityService.RomeZone);
                     <tr>
                         <td>@local.ToString("dd/MM/yyyy HH:mm")</td>
-                        <td>@m.Category — @m.Formula<br />@m.Duration min · @m.Price.ToString("0.00") €</td>
-                        <td>@m.Count / @m.Capacity<br /><small>In attesa: @m.Waiting</small></td>
+                        <td>@m.Category — @TelegramPresentation.Formula(m.Formula)<br />@m.Duration min · @m.Price.ToString("0.00") €</td>
+                        <td>@m.Count / @m.Capacity<br /><small>In attesa: @m.Waiting · Mancano al minimo: @(Math.Max(0,8-m.Count))</small></td>
                         <td>@Label(m.Status)</td>
                         <td>
                             @if(m.BookingId.HasValue)
@@ -58,8 +58,15 @@
                                 <form asp-action="Link" method="post" class="d-flex flex-wrap gap-2">
                                     @Html.AntiForgeryToken()
                                     <input type="hidden" name="matchId" value="@m.Id" />
-                                    <input type="number" name="bookingId" min="1" required class="form-control form-control-sm" aria-label="ID prenotazione esistente" placeholder="ID prenotazione" />
-                                    <button type="submit" class="btn btn-sm btn-primary">Collega</button>
+                                    @if(m.Candidates is { Count: > 0 })
+                                    {
+                                        <select name="bookingId" required class="form-select form-select-sm" aria-label="Prenotazione compatibile">
+                                            @if(m.Candidates.Count>1){<option value="">Seleziona prenotazione</option>}
+                                            @foreach(var candidate in m.Candidates){<option value="@candidate.Id">@candidate.Reference (#@candidate.Id)</option>}
+                                        </select>
+                                        <button type="submit" class="btn btn-sm btn-primary">Collega prenotazione</button>
+                                    }
+                                    else { <small>Nessuna prenotazione compatibile. Creala nel gestionale e aggiorna la pagina.</small> }
                                 </form>
                             }
                             else { <span>—</span> }
