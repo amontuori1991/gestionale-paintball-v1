@@ -26,7 +26,7 @@ public sealed class TelegramPrivacyService(TesseramentoDbContext db,TimeProvider
             FROM due WHERE n.id=due.id
             """,ct);
     }
-    public const string RetentionNotice="Conservazione: bozze non pubblicate 30 giorni dall'ultimo aggiornamento; contenuto delle notifiche concluse 30 giorni; partite terminali e adesioni 90 giorni dalla fine e dall'ultimo aggiornamento, salvo operazioni in corso o verifiche necessarie; audit e metadati tecnici 180 giorni, salvo dipendenze operative e moderazione; account creati da almeno 12 mesi e privi di riferimenti residui; l'ultima attività effettiva non è ancora tracciata separatamente. Gli identificativi tecnici degli aggiornamenti Telegram sono conservati per evitare duplicazioni. Gli utenti bloccati sono conservati finché necessario per prevenire abusi, con riesame dello staff. I messaggi già consegnati a Telegram non sono cancellati dalla pulizia del database. Username pubblici recuperati al momento del contatto, senza archivio dedicato. Prenotazioni e tesseramenti hanno una gestione distinta.";
+    public const string RetentionNotice="Conservazione: bozze non pubblicate 30 giorni dall'ultimo aggiornamento; contenuto delle notifiche concluse 30 giorni; partite terminali e adesioni 90 giorni dalla fine e dall'ultimo aggiornamento, salvo operazioni in corso o verifiche necessarie; audit e metadati tecnici 180 giorni, salvo dipendenze operative e moderazione; account privi di riferimenti residui dopo almeno 12 mesi senza interazioni registrate dal bot; i soli metadati delle risposte private sono conservati fino a 12 mesi per verificare l'inattività, senza il contenuto del messaggio. Gli identificativi tecnici degli aggiornamenti Telegram sono conservati per evitare duplicazioni. Gli utenti bloccati sono conservati finché necessario per prevenire abusi, con riesame dello staff. I messaggi già consegnati a Telegram non sono cancellati dalla pulizia del database. Username pubblici recuperati al momento del contatto, senza archivio dedicato. Prenotazioni e tesseramenti hanno una gestione distinta.";
     // Explicit, bounded retention run. Keep audit rows for active matches and
     // blocked users. Never delete a match while delivery is pending or sending.
     public async Task<int> PruneHistoryAsync(CancellationToken ct=default)
@@ -78,6 +78,8 @@ public sealed class TelegramPrivacyService(TesseramentoDbContext db,TimeProvider
             DELETE FROM telegram_community.notifications WHERE id IN
             (SELECT id FROM telegram_community.notifications WHERE match_id IS NULL
              AND state IN ('sent','failed') AND created_at<{d180}
+             AND (sent_at IS NULL OR sent_at<{d180})
+             AND (chat_id<0 OR NOT EXISTS(SELECT 1 FROM telegram_community.users u WHERE u.telegram_user_id=notifications.chat_id) OR (created_at<{y1} AND (sent_at IS NULL OR sent_at<{y1})))
              ORDER BY created_at LIMIT 100 FOR UPDATE SKIP LOCKED)
             """,ct);
         count+=await db.Database.ExecuteSqlInterpolatedAsync($"""
