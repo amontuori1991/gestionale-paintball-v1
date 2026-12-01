@@ -27,6 +27,7 @@ public sealed class TelegramDelivery(HttpClient http):ITelegramDelivery
         }
         try
         {
+            if(markup.HasValue) markup=await TelegramContactLinks.ResolveAsync(http,url,settings.CommunityChatId,markup.Value,ct);
             var body=new Dictionary<string,object>{{"chat_id",chat},{"text",text}};
             if(markup.HasValue)body["reply_markup"]=markup.Value;
             if(editMessageId.HasValue)
