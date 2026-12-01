@@ -87,7 +87,7 @@ public sealed class TelegramPrivateWizard(TesseramentoDbContext db, TelegramProp
         if(raw==null||Encoding.UTF8.GetByteCount(raw)>64) return false;
         if(raw is "menu:create" or "menu:home" or "menu:help" or "menu:privacy") { input=new(update,user,null,raw switch {"menu:create"=>"start","menu:help"=>"help","menu:privacy"=>"privacy",_=>"menu"},null,callback); return true; }
         var parts=raw.Split(':',4);
-        if(parts.Length==4 && parts[0]=="j" && Guid.TryParseExact(parts[1],"N",out var match) && parts[2] is "v" or "q" or "x" or "b" or "m")
+        if(parts.Length==4 && parts[0]=="j" && Guid.TryParseExact(parts[1],"N",out var match) && parts[2] is "v" or "q" or "x" or "b" or "m" or "r" or "s")
         {
             input=new(update,user,match,"join_"+parts[2],parts[3],callback); return true;
         }
@@ -163,6 +163,7 @@ public sealed class TelegramPrivateWizard(TesseramentoDbContext db, TelegramProp
                 var screen=await RenderAsync(d,input.Action=="page"&&input.Revision==d.Revision?input.Value:null,ct);
                 message=string.IsNullOrEmpty(message)?screen.Text:message+"\n\n"+screen.Text;
                 rows=screen.Rows;
+                if(d.PublishedMatchId is Guid published && d.Step=="published") rows.Add([new("Autorizza contatto Staff","j:"+published.ToString("N")+":s:")]);
             }
             if(string.IsNullOrEmpty(message)) message="Invia /crea per creare o riprendere una proposta.";
             if(input.Action=="start")message+="\n\nInformazioni sul trattamento dei dati: /privacy.";
@@ -197,6 +198,48 @@ public sealed class TelegramPrivateWizard(TesseramentoDbContext db, TelegramProp
             if((bool)(await guard.ExecuteScalarAsync(ct))!) return ("Accesso non disponibile.",rows);
         var action=input.Action;
         string notice="";
+        if(action is "join_r" or "join_s")
+        {
+            if(input.Revision==null || input.Revision==Guid.Empty) return ("Proposta non trovata.",rows);
+            long organizer;
+            bool participant;
+            await using(var contact=Command("""
+                SELECT m.organizer_id, EXISTS(SELECT 1 FROM telegram_community.participants p WHERE p.match_id=m.id AND p.telegram_user_id=@u AND p.state='active')
+                FROM telegram_community.matches m JOIN telegram_community.users u ON u.telegram_user_id=m.organizer_id
+                WHERE m.id=@m AND m.starts_at>@now AND m.status IN ('forming','pending_staff','confirmed') AND NOT u.blocked
+                """))
+            await using(var reader=await contact.ExecuteReaderAsync(ct))
+            {
+                if(!await reader.ReadAsync(ct))return ("Contatto non disponibile.",rows);
+                organizer=reader.GetInt64(0);participant=reader.GetBoolean(1);
+            }
+            if(action=="join_r")
+            {
+                if(!participant || organizer==input.UserId) return ("Il contatto è riservato ai referenti dei gruppi aderenti.",rows);
+                var contactPayload=JsonSerializer.Serialize(new{ text="Un referente aderente alla tua partita desidera coordinarsi con te. Ha autorizzato il contatto su Telegram. Se vuoi, contattalo; non condividere dati di pagamento nel gruppo. Se il collegamento non funziona, chiedi assistenza allo staff.",
+                    reply_markup=new{inline_keyboard=new[]{new[]{new{text="Contatta il partecipante",url="tg://user?id="+input.UserId.ToString(CultureInfo.InvariantCulture)}}}}});
+                var key=$"contact:{input.Revision.Value:N}:{input.UserId}";
+                await db.Database.ExecuteSqlInterpolatedAsync($"""
+                    INSERT INTO telegram_community.notifications(id,match_id,chat_id,dedupe_key,kind,payload)
+                    VALUES ({Guid.NewGuid()},{input.Revision.Value},{organizer},{key},'wizard_reply',CAST({contactPayload} AS jsonb))
+                    ON CONFLICT(dedupe_key) DO NOTHING
+                    """,ct);
+                notice="Richiesta di contatto registrata. L'organizzatore può decidere se scriverti. Una richiesta per partita; in alternativa contatta lo staff.";
+            }
+            else
+            {
+                if(organizer!=input.UserId)return ("Solo l'organizzatore può autorizzare il contatto.",rows);
+                var key=$"staff-contact:{input.Revision.Value:N}";
+                var staffPayload=JsonSerializer.Serialize(new{matchId=input.Revision.Value});
+                var inserted=await db.Database.ExecuteSqlInterpolatedAsync($"""
+                    INSERT INTO telegram_community.notifications(id,match_id,chat_id,dedupe_key,kind,payload)
+                    VALUES ({Guid.NewGuid()},{input.Revision.Value},{settings.StaffChatId},{key},'threshold_changed',CAST({staffPayload} AS jsonb))
+                    ON CONFLICT(dedupe_key) DO NOTHING
+                    """,ct);
+                notice=inserted==1?"Hai autorizzato lo staff a contattarti su Telegram per questa partita.":"Autorizzazione già registrata.";
+            }
+            action="join_v";
+        }
         if(action is "join_q" or "join_x")
         {
             if(participation==null || input.Revision==null) return ("Funzione non disponibile.",rows);
@@ -256,7 +299,7 @@ public sealed class TelegramPrivateWizard(TesseramentoDbContext db, TelegramProp
         await using(var cmd=Command("""
             SELECT m.category,m.pricing_code,m.starts_at,m.duration_minutes,m.price_per_player,m.active_count,m.capacity,CASE WHEN m.status='confirmed' AND m.booking_review_required THEN 'review' ELSE m.status END,m.deadline_at,
                 COALESCE(p.state,''),COALESCE(p.quantity,0),COALESCE(p.revision,0),
-                (SELECT COALESCE(sum(quantity),0)::int FROM telegram_community.participants w WHERE w.match_id=m.id AND w.state='waiting')
+                (SELECT COALESCE(sum(quantity),0)::int FROM telegram_community.participants w WHERE w.match_id=m.id AND w.state='waiting'),m.organizer_id
             FROM telegram_community.matches m LEFT JOIN telegram_community.participants p ON p.match_id=m.id AND p.telegram_user_id=@u
             WHERE m.id=@m
             """))
@@ -278,6 +321,13 @@ public sealed class TelegramPrivateWizard(TesseramentoDbContext db, TelegramProp
                     for(int i=1;i<=16;i+=4)rows.Add(Enumerable.Range(i,4).Select(n=>new TelegramWizardButton(n.ToString(),Button(id,"q",version+","+n.ToString(CultureInfo.InvariantCulture)))).ToArray());
                 }
                 if((state is "active" or "waiting")&&clock.GetUtcNow()<new DateTimeOffset(r.GetDateTime(2)))rows.Add([new("Rinuncia al gruppo",Button(id,"x",version+",0"))]);
+            }
+            if((status is "forming" or "pending_staff" or "confirmed") && clock.GetUtcNow()<new DateTimeOffset(r.GetDateTime(2)))
+            {
+                if(r.GetInt64(13)==input.UserId)
+                    rows.Add([new("Autorizza contatto Staff",Button(id,"s"))]);
+                else if(state=="active")
+                    rows.Add([new("Chiedi contatto (condividi il tuo ID)",Button(id,"r"))]);
             }
             rows.Add([new("Torna alle partite",Button(Guid.Empty,"b","0"))]);
             rows.Add([new("Menu principale","menu:home")]);
