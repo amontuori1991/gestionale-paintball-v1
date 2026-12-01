@@ -10,7 +10,7 @@ namespace Full_Metal_Paintball_Carmagnola.Controllers;
 [Route("api/telegram/webhook")]
 public sealed class TelegramWebhookController(
     IOptions<TelegramWebhookSettings> options,
-    TelegramWebhookIngress ingress, TelegramOutboxWakeup? wakeup=null) : ControllerBase
+    TelegramWebhookIngress ingress, TelegramOutboxWakeup? wakeup=null, ILogger<TelegramWebhookController>? logger=null) : ControllerBase
 {
     [HttpPost]
     [IgnoreAntiforgeryToken]
@@ -28,11 +28,12 @@ public sealed class TelegramWebhookController(
             using var json = await JsonDocument.ParseAsync(Request.Body,
                 new JsonDocumentOptions { MaxDepth = 32 }, cancellationToken);
             // A temporary 503 preserves Telegram retry semantics; never acknowledge an unprocessed update.
-            if(!await ingress.SchemaAvailableAsync(cancellationToken))return StatusCode(503);
             var started=System.Diagnostics.Stopwatch.StartNew();
+            if(!await ingress.SchemaAvailableAsync(cancellationToken))return StatusCode(503);
+            var schemaMs=started.ElapsedMilliseconds;
             var result=await ingress.RecordAsync(json.RootElement, settings, cancellationToken);
             if(result==TelegramIngressResult.Recorded) wakeup?.Notify();
-            HttpContext.RequestServices.GetService<ILogger<TelegramWebhookController>>()?.LogInformation("Telegram ingress completed in {ElapsedMs} ms ({Result})",started.ElapsedMilliseconds,result);
+            logger?.LogInformation("Telegram ingress: schema {SchemaMs} ms, processing {ProcessMs} ms, total {ElapsedMs} ms ({Result})",schemaMs,started.ElapsedMilliseconds-schemaMs,started.ElapsedMilliseconds,result);
             return Ok();
         }
         catch (JsonException)
