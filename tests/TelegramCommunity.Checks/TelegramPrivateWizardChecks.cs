@@ -79,6 +79,55 @@ internal static class TelegramPrivateWizardChecks
         That(await wizard.HandleAsync(Join(9014,"x","1,0"),settings,default)==TelegramIngressResult.Recorded,"Old withdrawal callback");
         That(await Revision()=="3","Old withdrawal refused");
         Console.WriteLine("PASS TG06B: browse, private join/withdraw, versioned callbacks and stale replay protection.");
+        // TG13: use a separate fixture with controlled participants and fresh consent.
+        var contactMatch=Guid.NewGuid();
+        var contactDay=DateTime.UtcNow.Date.AddDays(28);
+        while(contactDay.DayOfWeek!=DayOfWeek.Saturday)contactDay=contactDay.AddDays(1);
+        await using(var cmd=new NpgsqlCommand("""
+            INSERT INTO telegram_community.users(telegram_user_id) VALUES (97001),(97002),(97003),(97004),(97005) ON CONFLICT DO NOTHING;
+            INSERT INTO telegram_community.matches(id,organizer_id,category,pricing_code,listino_id,price_per_player,starts_at,duration_minutes,deadline_at)
+            VALUES (@m,97001,'Adulti','adult-standard-1h30',2,30,@start,90,@deadline);
+            INSERT INTO telegram_community.participants(match_id,telegram_user_id,quantity,state)
+            VALUES (@m,97001,4,'active'),(@m,97002,4,'active'),(@m,97003,8,'active'),(@m,97004,2,'waiting');
+            """,conn))
+        {
+            cmd.Parameters.AddWithValue("m",contactMatch);
+            cmd.Parameters.AddWithValue("start",contactDay.AddHours(10));
+            cmd.Parameters.AddWithValue("deadline",contactDay.AddHours(-14));
+            await cmd.ExecuteNonQueryAsync();
+        }
+        TelegramWizardInput Contact(long update,long user,string action,string value="")=>Parse(JsonSerializer.Serialize(new{update_id=update,callback_query=new{id="contact"+update,from=new{id=user,is_bot=false},message=new{chat=new{id=user,type="private"}},data=$"j:{contactMatch:N}:{action}:{value}"}}));
+        async Task Act(long update,long user,string action,string value="")
+            =>That(await wizard.HandleAsync(Contact(update,user,action,value),settings,default)==TelegramIngressResult.Recorded,"Contact action "+action);
+        async Task<bool> ReplyContains(long update,string fragment)
+        {
+            await using var cmd=new NpgsqlCommand("SELECT EXISTS(SELECT 1 FROM telegram_community.notifications WHERE dedupe_key=@key AND payload::text LIKE @fragment)",conn);
+            cmd.Parameters.AddWithValue("key","wizard:"+update);
+            cmd.Parameters.AddWithValue("fragment","%"+fragment+"%");
+            return (bool)(await cmd.ExecuteScalarAsync())!;
+        }
+        await Act(97200,97005,"groups");
+        That(!await ReplyContains(97200,"tg://user?id="),"Existing participants not automatically exposed");
+        await Act(97201,97001,"qa","1,4");
+        That(await Count($"SELECT count(*) FROM telegram_community.audit_log WHERE match_id='{contactMatch}' AND actor_telegram_id=97001 AND event_type='group_contact_on'")==1,"Informed organizer confirmation");
+        await Act(97202,97002,"qa","1,4");
+        await Act(97203,97003,"qa","1,8");
+        await Act(97204,97004,"qa","1,2");
+        await Act(97205,97002,"groups");
+        That(await ReplyContains(97205,"tg://user?id=97001") && await ReplyContains(97205,"tg://user?id=97003"),"Active peers can contact each other");
+        That(!await ReplyContains(97205,"tg://user?id=97004"),"Waiting representative not exposed");
+        await Act(97206,97005,"groups");
+        That(await ReplyContains(97206,"tg://user?id=97001")&&!await ReplyContains(97206,"tg://user?id=97002"),"Outsider sees opted-in organizer only");
+        await Act(97207,97003,"off");
+        await Act(97208,97003,"qa","1,8");
+        await Act(97209,97002,"groups");
+        That(!await ReplyContains(97209,"tg://user?id=97003"),"Opt-out survives quantity confirmation");
+        await Act(97210,97002,"request","97003");
+        await Act(97211,97002,"request","97003");
+        await Act(97212,97005,"request","97003");
+        That(await Count($"SELECT count(*) FROM telegram_community.notifications WHERE dedupe_key='group-contact:{contactMatch:N}:97002:97003' AND chat_id=97003")==1,"Private request deduplicated");
+        That(await Count($"SELECT count(*) FROM telegram_community.notifications WHERE dedupe_key='group-contact:{contactMatch:N}:97005:97003'")==0,"Outsider request denied");
+        Console.WriteLine("PASS TG13: informed default, privacy, peer directory, waiting isolation, persistent opt-out and request deduplication.");
         member.Allowed=false;
         settings.CommunityInviteUrl="https://t.me/+test_invite";
         That(await wizard.HandleAsync(Parse(Start(9003,701,701)),settings,default)==TelegramIngressResult.Recorded,"Nonmember reply");

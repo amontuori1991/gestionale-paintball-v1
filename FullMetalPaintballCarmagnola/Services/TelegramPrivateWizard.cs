@@ -87,12 +87,12 @@ public sealed class TelegramPrivateWizard(TesseramentoDbContext db, TelegramProp
         if(raw==null||Encoding.UTF8.GetByteCount(raw)>64) return false;
         if(raw is "menu:create" or "menu:home" or "menu:help" or "menu:privacy") { input=new(update,user,null,raw switch {"menu:create"=>"start","menu:help"=>"help","menu:privacy"=>"privacy",_=>"menu"},null,callback); return true; }
         var parts=raw.Split(':',4);
-        if(parts.Length==4 && parts[0]=="j" && Guid.TryParseExact(parts[1],"N",out var match) && parts[2] is "v" or "q" or "x" or "b" or "m" or "r" or "s")
+        if(parts.Length==4 && parts[0]=="j" && Guid.TryParseExact(parts[1],"N",out var match) && parts[2] is "v" or "q" or "x" or "b" or "m" or "r" or "s" or "groups" or "on" or "off" or "request" or "qa")
         {
             input=new(update,user,match,"join_"+parts[2],parts[3],callback); return true;
         }
         if(parts.Length!=4||parts[0]!="p"||!Guid.TryParseExact(parts[1],"N",out var revision)) return false;
-        var action=parts[2] switch {"c"=>"category","f"=>"formula","d"=>"date","s"=>"slot","q"=>"quantity","y"=>"publish","x"=>"cancel","n"=>"page","r"=>"resume",_=>null};
+        var action=parts[2] switch {"c"=>"category","f"=>"formula","d"=>"date","s"=>"slot","q"=>"quantity","y"=>"publish","ya"=>"publish_contact","x"=>"cancel","n"=>"page","r"=>"resume",_=>null};
         if(action==null) return false;
         input=new(update,user,revision,action,parts[3],callback); return true;
     }
@@ -145,8 +145,8 @@ public sealed class TelegramPrivateWizard(TesseramentoDbContext db, TelegramProp
         }
         else
         {
-            var action=input.Action=="page"?"resume":input.Action;
-            var result=await proposals.ApplyAsync(input.UserId,input.Revision,action,input.Value,settings.CommunityChatId,ct,true,settings.StaffChatId);
+            var action=input.Action switch {"page"=>"resume","publish_contact"=>"publish",_=>input.Action};
+            var result=await proposals.ApplyAsync(input.UserId,input.Revision,action,input.Value,settings.CommunityChatId,ct,true,settings.StaffChatId,input.Action=="publish_contact");
             var d=result.Draft;
             message=result.Code switch
             {
@@ -163,7 +163,7 @@ public sealed class TelegramPrivateWizard(TesseramentoDbContext db, TelegramProp
                 var screen=await RenderAsync(d,input.Action=="page"&&input.Revision==d.Revision?input.Value:null,ct,result.Slots);
                 message=string.IsNullOrEmpty(message)?screen.Text:message+"\n\n"+screen.Text;
                 rows=screen.Rows;
-                if(d.PublishedMatchId is Guid published && d.Step=="published") { message+="\nPer concordare caparra e conferma puoi autorizzare lo staff a contattarti su Telegram (condivisione del tuo ID nel gruppo riservato)."; rows.Add([new("Autorizza contatto Staff","j:"+published.ToString("N")+":s:")]); }
+                if(d.PublishedMatchId is Guid published && d.Step=="published") { message+="\nPer concordare caparra e conferma puoi autorizzare lo staff a contattarti su Telegram (condivisione del tuo ID nel gruppo riservato)."; rows.Add([new("Autorizza contatto Staff","j:"+published.ToString("N")+":s:")]); rows.Add([new("🤝 Referenti dei gruppi","j:"+published.ToString("N")+":groups:")]); }
             }
             if(string.IsNullOrEmpty(message)) message="Invia /crea per creare o riprendere una proposta.";
             if(input.Action=="start")message+="\n\nInformazioni sul trattamento dei dati: /privacy.";
@@ -197,6 +197,8 @@ public sealed class TelegramPrivateWizard(TesseramentoDbContext db, TelegramProp
         await using(var guard=Command("SELECT EXISTS(SELECT 1 FROM telegram_community.users WHERE telegram_user_id=@u AND blocked)"))
             if((bool)(await guard.ExecuteScalarAsync(ct))!) return ("Accesso non disponibile.",rows);
         var action=input.Action;
+        if(action is "join_groups" or "join_on" or "join_off" or "join_request")
+            return await TelegramGroupContacts.RenderAsync(db,input,clock,ct);
         string notice="";
         if(action is "join_r" or "join_s")
         {
@@ -242,7 +244,7 @@ public sealed class TelegramPrivateWizard(TesseramentoDbContext db, TelegramProp
             }
             action="join_v";
         }
-        if(action is "join_q" or "join_x")
+        if(action is "join_q" or "join_qa" or "join_x")
         {
             if(participation==null || input.Revision==null) return ("Funzione non disponibile.",rows);
             int? quantity=null;
@@ -250,13 +252,15 @@ public sealed class TelegramPrivateWizard(TesseramentoDbContext db, TelegramProp
             long expected;
             if(fields.Length!=2 || !long.TryParse(fields[0],NumberStyles.None,CultureInfo.InvariantCulture,out expected) || expected<0)
                 return ("Pulsante non più valido. Apri /partite o /miepartite.",rows);
-            if(action=="join_q")
+            if(action is "join_q" or "join_qa")
             {
                 if(!int.TryParse(fields[1],out var n)||n is <1 or >16) return ("Quantità non valida.",rows);
                 quantity=n;
             }
             else if(fields[1]!="0") return ("Pulsante non valido.",rows);
             var result=await participation.ApplyAsync(input.UserId,input.Revision.Value,quantity,settings.CommunityChatId,settings.StaffChatId,ct,true,expected);
+            if(action=="join_qa" && (result.Code is "active" or "waiting"))
+                await TelegramGroupContacts.EnableOnConfirmationAsync(db,input.Revision.Value,input.UserId,ct);
             notice=result.Code switch
             {
                 "active"=>"Adesione registrata.", "waiting"=>"Gruppo in lista d'attesa.", "withdrawn"=>"Rinuncia registrata.",
@@ -319,13 +323,14 @@ public sealed class TelegramPrivateWizard(TesseramentoDbContext db, TelegramProp
             {
                 if(clock.GetUtcNow()<new DateTimeOffset(r.GetDateTime(8)))
                 {
-                    text+="\n⏰ Adesioni entro "+TelegramPresentation.Deadline(new DateTimeOffset(r.GetDateTime(8)))+".\nScegli il numero TOTALE dei tuoi giocatori.";
-                    for(int i=1;i<=16;i+=4)rows.Add(Enumerable.Range(i,4).Select(n=>new TelegramWizardButton(n.ToString(),Button(id,"q",version+","+n.ToString(CultureInfo.InvariantCulture)))).ToArray());
+                    text+="\n⏰ Adesioni entro "+TelegramPresentation.Deadline(new DateTimeOffset(r.GetDateTime(8)))+".\nScegli il numero TOTALE dei tuoi giocatori. Confermando rendi disponibile il tuo contatto Telegram agli altri referenti attivi di questa partita quando hai posti assegnati. Puoi disattivarlo da Referenti dei gruppi. Un contatto già disattivato resta tale.";
+                    for(int i=1;i<=16;i+=4)rows.Add(Enumerable.Range(i,4).Select(n=>new TelegramWizardButton(n.ToString(),Button(id,"qa",version+","+n.ToString(CultureInfo.InvariantCulture)))).ToArray());
                 }
                 if((state is "active" or "waiting")&&clock.GetUtcNow()<new DateTimeOffset(r.GetDateTime(2)))rows.Add([new("Rinuncia al gruppo",Button(id,"x",version+",0"))]);
             }
             if((status is "forming" or "pending_staff" or "confirmed") && clock.GetUtcNow()<new DateTimeOffset(r.GetDateTime(2)))
             {
+                rows.Add([new("🤝 Referenti dei gruppi",Button(id,"groups"))]);
                 if(r.GetInt64(13)==input.UserId)
                     rows.Add([new("Autorizza Staff (condividi ID)",Button(id,"s"))]);
                 else if(state=="active")
@@ -376,7 +381,8 @@ public sealed class TelegramPrivateWizard(TesseramentoDbContext db, TelegramProp
             case "review":
                 var local=TimeZoneInfo.ConvertTime(d.StartsAt!.Value,TelegramAvailabilityService.RomeZone);
                 text=$"Riepilogo proposta\nCategoria: {d.Category}\nFormula: {TelegramPresentation.Formula(d.PricingCode)}\nQuando: {local.ToString("dddd dd/MM/yyyy HH:mm",Italian)}\nDurata: {d.DurationMinutes} minuti\nPrezzo: {d.PricePerPlayer:0.00} € a persona\n{TelegramPresentation.Players(d.Quantity!.Value,16)}\nAdesioni entro {TelegramPresentation.Deadline(d.StartsAt.Value.AddHours(-24))}.\nNon è una prenotazione. Caparra e conferma spettano allo staff.";
-                Add("Conferma proposta","y"); break;
+                text+="\nConfermando rendi disponibile il tuo contatto Telegram ai referenti attivi e ai membri della Community interessati a questa partita. Puoi disattivarlo da Referenti dei gruppi.";
+                Add("Conferma proposta","ya"); break;
             case "published":
                 return ("Proposta registrata. Per crearne un'altra invia /crea.",rows);
             default:
