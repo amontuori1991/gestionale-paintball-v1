@@ -124,7 +124,7 @@ public sealed class TelegramPrivateWizard(TesseramentoDbContext db, TelegramProp
             message="👋 Benvenuto! Per partecipare entra prima nella Community Full Metal Paintball, poi verifica l'iscrizione.";
             if(settings.SafeInviteUrl is string invite) rows.Add([new("👥 Entra nella Community",null,invite)]);
             else message+="\nChiedi il link di invito allo staff.";
-            rows.Add([new("✅ Sono entrato, continua","menu:home")]);
+            rows.Add([new("✅ Sono entrato, continua",input.Action=="join_v" && input.Revision.HasValue?"j:"+input.Revision.Value.ToString("N")+":v:":"menu:home")]);
         }
         else if(input.Action is "menu" or "help")
         {
@@ -160,7 +160,7 @@ public sealed class TelegramPrivateWizard(TesseramentoDbContext db, TelegramProp
             };
             if(d!=null && result.Code!="blocked")
             {
-                var screen=await RenderAsync(d,input.Action=="page"&&input.Revision==d.Revision?input.Value:null,ct);
+                var screen=await RenderAsync(d,input.Action=="page"&&input.Revision==d.Revision?input.Value:null,ct,result.Slots);
                 message=string.IsNullOrEmpty(message)?screen.Text:message+"\n\n"+screen.Text;
                 rows=screen.Rows;
                 if(d.PublishedMatchId is Guid published && d.Step=="published") { message+="\nPer concordare caparra e conferma puoi autorizzare lo staff a contattarti su Telegram (condivisione del tuo ID nel gruppo riservato)."; rows.Add([new("Autorizza contatto Staff","j:"+published.ToString("N")+":s:")]); }
@@ -288,7 +288,7 @@ public sealed class TelegramPrivateWizard(TesseramentoDbContext db, TelegramProp
             {
                 if(n++==8){more=true;break;}
                 var when=TimeZoneInfo.ConvertTime(new DateTimeOffset(r.GetDateTime(2)),TelegramAvailabilityService.RomeZone);
-                rows.Add([new($"{r.GetString(1)} {when:dd/MM HH:mm} — {r.GetInt32(3)}/{r.GetInt32(4)}{(r.GetBoolean(5)?" · Verifica staff":"")}",Button(r.GetGuid(0),"v"))]);
+                rows.Add([new($"{r.GetString(1)} {when:dd/MM HH:mm} — {r.GetInt32(3)}/{(r.GetInt32(3)<8?8:r.GetInt32(4))}{(r.GetBoolean(5)?" · Verifica staff":"")}",Button(r.GetGuid(0),"v"))]);
             }
             var nav=mine?"m":"b";
             if(page>0)rows.Add([new("◀ Precedenti",Button(Guid.Empty,nav,(page-1).ToString()))]);
@@ -335,7 +335,7 @@ public sealed class TelegramPrivateWizard(TesseramentoDbContext db, TelegramProp
         }
     }
 
-    private async Task<(string Text,List<TelegramWizardButton[]> Rows)> RenderAsync(TelegramProposalDraft d,string? page,CancellationToken ct)
+    private async Task<(string Text,List<TelegramWizardButton[]> Rows)> RenderAsync(TelegramProposalDraft d,string? page,CancellationToken ct,IReadOnlyList<TelegramAvailableSlot>? slots=null)
     {
         List<TelegramWizardButton[]> rows=[];
         void Add(string label,string action,string value="")=>rows.Add([new(label,Callback(d.Revision,action,value))]);
@@ -363,7 +363,7 @@ public sealed class TelegramPrivateWizard(TesseramentoDbContext db, TelegramProp
                 break;
             case "slot":
                 text="Scegli un orario disponibile.";
-                foreach(var slot in await availability.GetProposalSlotsAsync(d.LocalDate!.Value,d.Category!,d.PricingCode!,ct))
+                foreach(var slot in slots ?? await availability.GetProposalSlotsAsync(d.LocalDate!.Value,d.Category!,d.PricingCode!,ct))
                     Add(TimeZoneInfo.ConvertTime(slot.StartsAt,TelegramAvailabilityService.RomeZone).ToString("HH:mm"),"s",slot.StartsAt.ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture));
                 if(rows.Count==0) text="Non ci sono più orari disponibili. Annulla e ricomincia.";
                 break;
