@@ -65,7 +65,25 @@ internal static class TelegramPrivacyChecks
             DELETE FROM telegram_community.matches WHERE id IN (@old,@active,@pending);
             DELETE FROM telegram_community.users WHERE telegram_user_id=@user;
             """);
-        Console.WriteLine("PASS TG15: terminal retention, active protection and pending delivery protection.");
+        await Exec("""
+            INSERT INTO telegram_community.users(telegram_user_id,created_at)
+            VALUES (970016,now()-interval '2 years'),(970017,now()-interval '2 years');
+            INSERT INTO telegram_community.notifications(id,chat_id,dedupe_key,kind,payload,state,created_at,sent_at)
+            VALUES (gen_random_uuid(),970016,'tg15-recent-account','wizard_reply','{}','sent',now()-interval '200 days',now()-interval '200 days'),
+                   (gen_random_uuid(),970017,'tg15-inactive-account','wizard_reply','{}','sent',now()-interval '400 days',now()-interval '400 days');
+            """);
+        await service.PruneHistoryAsync();
+        await using(var cmd=new NpgsqlCommand("""
+            SELECT EXISTS(SELECT 1 FROM telegram_community.users WHERE telegram_user_id=970016)
+            AND EXISTS(SELECT 1 FROM telegram_community.notifications WHERE dedupe_key='tg15-recent-account')
+            AND NOT EXISTS(SELECT 1 FROM telegram_community.users WHERE telegram_user_id=970017)
+            """,conn))
+            That((bool)(await cmd.ExecuteScalarAsync())!,"Twelve month private activity protection");
+        await Exec("""
+            DELETE FROM telegram_community.notifications WHERE chat_id IN (970016,970017);
+            DELETE FROM telegram_community.users WHERE telegram_user_id IN (970016,970017);
+            """);
+        Console.WriteLine("PASS TG15: terminal retention, active protection, pending delivery and recent account protection.");
         Console.WriteLine("PASS TG10B: privacy command and bounded historical payload minimization.");
     }
 }
