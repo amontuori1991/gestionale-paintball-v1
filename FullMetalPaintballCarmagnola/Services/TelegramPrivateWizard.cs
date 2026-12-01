@@ -146,10 +146,8 @@ public sealed class TelegramPrivateWizard(TesseramentoDbContext db, TelegramProp
         else
         {
             var action=input.Action switch {"page"=>"resume","publish_contact"=>"publish",_=>input.Action};
-            var result=await proposals.ApplyAsync(input.UserId,input.Revision,action,input.Value,settings.CommunityChatId,ct,true,settings.StaffChatId);
+            var result=await proposals.ApplyAsync(input.UserId,input.Revision,action,input.Value,settings.CommunityChatId,ct,true,settings.StaffChatId,input.Action=="publish_contact");
             var d=result.Draft;
-            if(input.Action=="publish_contact" && result.Code=="published" && d?.PublishedMatchId is Guid contactMatch)
-                await TelegramGroupContacts.EnableOnConfirmationAsync(db,contactMatch,input.UserId,ct);
             message=result.Code switch
             {
                 "blocked"=>"Accesso non disponibile. Contatta lo staff.",
@@ -261,7 +259,7 @@ public sealed class TelegramPrivateWizard(TesseramentoDbContext db, TelegramProp
             }
             else if(fields[1]!="0") return ("Pulsante non valido.",rows);
             var result=await participation.ApplyAsync(input.UserId,input.Revision.Value,quantity,settings.CommunityChatId,settings.StaffChatId,ct,true,expected);
-            if(action=="join_qa" && result.Code is "active" or "waiting")
+            if(action=="join_qa" && (result.Code is "active" or "waiting"))
                 await TelegramGroupContacts.EnableOnConfirmationAsync(db,input.Revision.Value,input.UserId,ct);
             notice=result.Code switch
             {
