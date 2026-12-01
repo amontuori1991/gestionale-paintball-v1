@@ -38,12 +38,12 @@ public sealed class TelegramPrivacyService(TesseramentoDbContext db,TimeProvider
         var y1=now.AddMonths(-12);
         await using var tx=await db.Database.BeginTransactionAsync(ct);
         // Skip rather than delay interactive participation.
-        var locked=await db.Database.SqlQuery<bool>($"SELECT pg_try_advisory_xact_lock(714620023) AS \"Value\"").SingleAsync(ct);
-        if(!locked)return 0;
+        var locked=await db.Database.SqlQueryRaw<bool>("SELECT pg_try_advisory_xact_lock(714620023) AS \"Value\"").ToListAsync(ct);
+        if(locked.Count!=1 || !locked[0])return 0;
         var count=await db.Database.ExecuteSqlInterpolatedAsync($"""
             DELETE FROM telegram_community.proposal_drafts WHERE telegram_user_id IN
             (SELECT telegram_user_id FROM telegram_community.proposal_drafts
-             WHERE updated_at<{d30} AND step NOT IN ('published')
+             WHERE updated_at<{d30} AND step NOT IN ('published') AND published_match_id IS NULL
              ORDER BY updated_at LIMIT 100 FOR UPDATE SKIP LOCKED)
             """,ct);
         // Audit has a longer retention than the match. Detach the reference only
@@ -52,6 +52,7 @@ public sealed class TelegramPrivacyService(TesseramentoDbContext db,TimeProvider
             SELECT m.id AS "Value" FROM telegram_community.matches m
             WHERE m.status IN ('completed','expired','cancelled','conflict')
             AND NOT m.booking_review_required
+            AND NOT EXISTS(SELECT 1 FROM telegram_community.participants p WHERE p.match_id=m.id AND p.updated_at>={d90})
             AND m.starts_at+make_interval(mins=>m.duration_minutes)<{d90}
             AND m.updated_at<{d90}
             AND NOT EXISTS(SELECT 1 FROM telegram_community.notifications n
