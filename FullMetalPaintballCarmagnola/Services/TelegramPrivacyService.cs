@@ -11,8 +11,8 @@ public sealed class TelegramPrivacyService(TesseramentoDbContext db,TimeProvider
         "Nel gruppo possono essere visibili categoria, orari, formula e numero di partecipanti. Telegram gestisce i propri servizi secondo le proprie condizioni.\n"+
         "Per informazioni sul trattamento, accesso o cancellazione dei dati e per esercitare i tuoi diritti, contatta ASD Full Metal Paintball Carmagnola tramite il sito www.paintballcarmagnola.com. "+
         "Le richieste sono valutate dallo staff tenendo conto delle adesioni ancora aperte e degli obblighi di conservazione. Non inviare documenti o dati sensibili al bot.";
-    // Bounded cleanup of transient content only. Historical participation, audit and dedupe
-    // are intentionally preserved pending the controller's approved retention schedule.
+    public const string RightsNotice="Per chiedere accesso, rettifica, cancellazione, limitazione, opposizione o portabilità dei dati, quando applicabili, contatta ASD Full Metal Paintball Carmagnola attraverso www.paintballcarmagnola.com. Indica che la richiesta riguarda la Community Telegram, senza inviare documenti al bot. Lo staff verificherà la tua identità e valuterà la richiesta. Puoi revocare la condivisione dei contatti in qualsiasi momento da Referenti dei gruppi. Puoi presentare un reclamo al Garante per la protezione dei dati personali: www.garanteprivacy.it.";
+    // Bounded cleanup of transient content only.
     public async Task<int> PruneAsync(CancellationToken ct=default)
     {
         var cutoff=clock.GetUtcNow().AddDays(-30);
@@ -26,8 +26,9 @@ public sealed class TelegramPrivacyService(TesseramentoDbContext db,TimeProvider
             FROM due WHERE n.id=due.id
             """,ct);
     }
+    public const string RetentionNotice="Conservazione: bozze non pubblicate 30 giorni dall'ultimo aggiornamento; contenuto delle notifiche concluse 30 giorni; partite terminali e adesioni 90 giorni dalla fine e dall'ultimo aggiornamento, salvo operazioni in corso o verifiche necessarie; audit e metadati tecnici 180 giorni, salvo dipendenze operative e moderazione; account senza attività o riferimenti residui almeno 12 mesi. Gli identificativi tecnici degli aggiornamenti Telegram sono conservati per evitare duplicazioni. Gli utenti bloccati sono conservati finché necessario per prevenire abusi, con riesame dello staff. I messaggi già consegnati a Telegram non sono cancellati dalla pulizia del database. Username pubblici recuperati al momento del contatto, senza archivio dedicato. Prenotazioni e tesseramenti hanno una gestione distinta.";
     // Explicit, bounded retention run. Keep audit rows for active matches and
-    // blocked users. Never delete a match while delivery is pending or uncertain.
+    // blocked users. Never delete a match while delivery is pending or sending.
     public async Task<int> PruneHistoryAsync(CancellationToken ct=default)
     {
         var now=clock.GetUtcNow();
