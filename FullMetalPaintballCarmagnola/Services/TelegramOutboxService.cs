@@ -182,7 +182,8 @@ public sealed class TelegramOutboxService(TesseramentoDbContext db,ITelegramDeli
                         await using var cmd=new NpgsqlCommand("""
                             SELECT category,pricing_code,starts_at,duration_minutes,price_per_player,active_count,capacity,status,booking_review_required,community_message_id,deadline_at,
                                 (SELECT COALESCE(sum(quantity),0)::int FROM telegram_community.participants p WHERE p.match_id=m.id AND p.state='waiting'),
-                                (SELECT telegram_message_id FROM telegram_community.notifications n WHERE n.match_id=m.id AND n.chat_id=@staff AND n.state='sent' AND n.telegram_message_id IS NOT NULL ORDER BY n.created_at,n.id LIMIT 1)
+                                (SELECT telegram_message_id FROM telegram_community.notifications n WHERE n.match_id=m.id AND n.chat_id=@staff AND n.state='sent' AND n.telegram_message_id IS NOT NULL ORDER BY n.created_at,n.id LIMIT 1),m.organizer_id,
+                                EXISTS(SELECT 1 FROM telegram_community.notifications n WHERE n.match_id=m.id AND n.chat_id=@staff AND n.dedupe_key='staff-contact:'||replace(m.id::text,'-',''))
                             FROM telegram_community.matches m WHERE id=@m
                             """,conn);
                         cmd.Parameters.AddWithValue("m",match.Value);
@@ -210,8 +211,15 @@ public sealed class TelegramOutboxService(TesseramentoDbContext db,ITelegramDeli
                                 if(chat==settings.CommunityChatId)
                                     markup=JsonSerializer.SerializeToElement(new{inline_keyboard=new[]{new[]{new{text=r.GetInt32(5)>=r.GetInt32(6)?"Iscriviti alla lista d’attesa":"Partecipa a questa partita",url="https://t.me/FullMetalPaintballBot?start=match_"+match.Value.ToString("N")}}}});
                             }
-                            if(chat==settings.StaffChatId && settings.SafeAdminUrl is string adminUrl)
-                                markup=JsonSerializer.SerializeToElement(new{inline_keyboard=new[]{new[]{new{text="Apri gestionale",url=adminUrl}}}});
+                            if(chat==settings.StaffChatId)
+                            {
+                                List<object[]> staffButtons=[];
+                                if(settings.SafeAdminUrl is string adminUrl) staffButtons.Add([new{text="Apri gestionale",url=adminUrl}]);
+                                if(r.GetBoolean(14) && status is "forming" or "pending_staff" or "confirmed")
+                                    staffButtons.Add([new{text="Contatta organizzatore",url="tg://user?id="+r.GetInt64(13).ToString(System.Globalization.CultureInfo.InvariantCulture)}]);
+                                else if(status is "forming" or "pending_staff") text+="\nContatto organizzatore: autorizzazione non ancora concessa. Il referente può abilitarla dal bot.";
+                                if(staffButtons.Count>0) markup=JsonSerializer.SerializeToElement(new{inline_keyboard=staffButtons});
+                            }
                         }
                     }
                     finally{await db.Database.CloseConnectionAsync();}
