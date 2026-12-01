@@ -21,7 +21,7 @@ public sealed class TelegramProposalService(TesseramentoDbContext db,
     // Commands are structured server-side inputs, never raw SQL or user-supplied prices.
     // Future private-chat ingress must verify membership and bind userId to Telegram's authenticated sender.
     public async Task<TelegramProposalResult> ApplyAsync(long userId, Guid? revision, string action,
-        string? value, long communityChatId, CancellationToken ct = default, bool useExistingTransaction = false, long? staffChatId = null)
+        string? value, long communityChatId, CancellationToken ct = default, bool useExistingTransaction = false, long? staffChatId = null, bool enableGroupContact = false)
     {
         if (userId <= 0 || communityChatId >= 0 || (staffChatId.HasValue && (staffChatId.Value >= 0 || staffChatId.Value == communityChatId))) return new("invalid");
         await using var owned = useExistingTransaction ? null : await db.Database.BeginTransactionAsync(ct);
@@ -197,6 +197,7 @@ public sealed class TelegramProposalService(TesseramentoDbContext db,
                             """,("nid",Guid.NewGuid(),NpgsqlDbType.Uuid),("id",id,NpgsqlDbType.Uuid),
                             ("chat",staffChatId.Value,NpgsqlDbType.Bigint),("key",$"initial-threshold:{id}",NpgsqlDbType.Text),
                             ("payload",payload,NpgsqlDbType.Jsonb));
+                    if(enableGroupContact) await TelegramGroupContacts.EnableOnConfirmationAsync(db,id,userId,ct);
                     d=d with {Step="published",PublishedMatchId=id}; break;
                 }
                 default: return new("invalid_step",d);
