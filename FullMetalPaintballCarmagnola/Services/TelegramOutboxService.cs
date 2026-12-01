@@ -128,17 +128,18 @@ public sealed class TelegramOutboxService(TesseramentoDbContext db,ITelegramDeli
                     FROM telegram_community.notifications
                     WHERE state='pending' AND next_attempt_at<=@now
                     AND (chat_id<0 OR kind IN ('privacy_reply','proposal_confirmed','booking_review_required','booking_cancelled','proposal_cancelled','proposal_expired') OR NOT EXISTS(SELECT 1 FROM telegram_community.users u WHERE u.telegram_user_id=notifications.chat_id AND u.blocked))
-                    AND (match_id IS NULL OR chat_id<>@community OR NOT EXISTS(
+                    AND (match_id IS NULL OR chat_id NOT IN (@community,@staff) OR NOT EXISTS(
                         SELECT 1 FROM telegram_community.notifications prior
                         WHERE prior.match_id=notifications.match_id AND prior.chat_id=notifications.chat_id
                           AND prior.id<>notifications.id AND
                           (prior.state='sending' OR (prior.state='pending' AND (prior.created_at,prior.id)<(notifications.created_at,notifications.id)))))
                     
-                    ORDER BY created_at,id LIMIT 1 FOR UPDATE SKIP LOCKED
+                    ORDER BY CASE WHEN kind IN ('wizard_reply','privacy_reply') THEN 0 ELSE 1 END,created_at,id LIMIT 1 FOR UPDATE SKIP LOCKED
                     """,conn,tr))
                 {
                     cmd.Parameters.AddWithValue("now",now);
                     cmd.Parameters.AddWithValue("community",settings.CommunityChatId);
+                    cmd.Parameters.AddWithValue("staff",settings.StaffChatId);
                     await using var r=await cmd.ExecuteReaderAsync(ct);
                     if(await r.ReadAsync(ct))
                     {
@@ -179,14 +180,18 @@ public sealed class TelegramOutboxService(TesseramentoDbContext db,ITelegramDeli
                     {
                         var conn=(NpgsqlConnection)db.Database.GetDbConnection();
                         await using var cmd=new NpgsqlCommand("""
-                            SELECT category,pricing_code,starts_at,duration_minutes,price_per_player,active_count,capacity,status,booking_review_required,community_message_id
-                            FROM telegram_community.matches WHERE id=@m
+                            SELECT category,pricing_code,starts_at,duration_minutes,price_per_player,active_count,capacity,status,booking_review_required,community_message_id,deadline_at,
+                                (SELECT COALESCE(sum(quantity),0)::int FROM telegram_community.participants p WHERE p.match_id=m.id AND p.state='waiting'),
+                                (SELECT telegram_message_id FROM telegram_community.notifications n WHERE n.match_id=m.id AND n.chat_id=@staff AND n.state='sent' AND n.telegram_message_id IS NOT NULL ORDER BY n.created_at,n.id LIMIT 1)
+                            FROM telegram_community.matches m WHERE id=@m
                             """,conn);
                         cmd.Parameters.AddWithValue("m",match.Value);
+                        cmd.Parameters.AddWithValue("staff",settings.StaffChatId);
                         await using var r=await cmd.ExecuteReaderAsync(ct);
                         if(await r.ReadAsync(ct))
                         {
                             if(chat==settings.CommunityChatId && !r.IsDBNull(9))editId=r.GetInt64(9);
+                            if(chat==settings.StaffChatId && !r.IsDBNull(12))editId=r.GetInt64(12);
                             var status=r.GetString(7);
                             if(status=="confirmed"&&r.GetBoolean(8))status="review";
                             var label=status switch {"forming"=>"In formazione","pending_staff"=>"In attesa staff","expired"=>"Scaduta","confirmed"=>"Confermata","cancelled"=>"Annullata","review"=>"Conferma sospesa: contattare lo staff","completed"=>"Conclusa",_=>status};
@@ -197,14 +202,16 @@ public sealed class TelegramOutboxService(TesseramentoDbContext db,ITelegramDeli
                             if(status=="cancelled")title="Proposta Community annullata";
                             if(status=="completed")title="Proposta conclusa (orario previsto terminato)";
                             if(status=="expired")title="Proposta scaduta";
-                            text=$"{title}\n{r.GetString(0)} — {r.GetString(1)}\n{when:dd/MM/yyyy HH:mm} — {r.GetInt32(3)} min\n{r.GetDecimal(4):0.00} € a persona\nGiocatori: {r.GetInt32(5)}/{r.GetInt32(6)}\n{label}";
+                            text=$"🎯 {title}\n{r.GetString(0)} — {TelegramPresentation.Formula(r.GetString(1))}\n📅 {TelegramPresentation.When(new DateTimeOffset(r.GetDateTime(2)),r.GetInt32(3))}\n💶 {TelegramPresentation.Price(r.GetDecimal(4))}\n{TelegramPresentation.Players(r.GetInt32(5),r.GetInt32(6),r.GetInt32(11))}\n{label}";
                             if(status=="review")text+="\\nData e condizioni riportate sopra sono quelle originali, non confermate. Contatta lo staff.";
                             if(status is "forming" or "pending_staff")
                             {
-                                text+="\nNon è una prenotazione confermata.";
+                                text+="\n⏰ Adesioni entro "+TelegramPresentation.Deadline(new DateTimeOffset(r.GetDateTime(10)))+".\nNon è una prenotazione confermata. Caparra e conferma sono gestite dallo staff.";
                                 if(chat==settings.CommunityChatId)
-                                    markup=JsonSerializer.SerializeToElement(new{inline_keyboard=new[]{new[]{new{text="Apri il bot",url="https://t.me/FullMetalPaintballBot?start=partite"}}}});
+                                    markup=JsonSerializer.SerializeToElement(new{inline_keyboard=new[]{new[]{new{text=r.GetInt32(5)>=r.GetInt32(6)?"Iscriviti alla lista d’attesa":"Partecipa a questa partita",url="https://t.me/FullMetalPaintballBot?start=match_"+match.Value.ToString("N")}}}});
                             }
+                            if(chat==settings.StaffChatId && settings.SafeAdminUrl is string adminUrl)
+                                markup=JsonSerializer.SerializeToElement(new{inline_keyboard=new[]{new[]{new{text="Apri gestionale",url=adminUrl}}}});
                         }
                     }
                     finally{await db.Database.CloseConnectionAsync();}
