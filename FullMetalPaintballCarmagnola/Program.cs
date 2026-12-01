@@ -89,7 +89,7 @@ builder.Services.AddScoped<TelegramOutboxService>(sp =>
     var db = new TesseramentoDbContext(new DbContextOptionsBuilder<TesseramentoDbContext>()
         .UseNpgsql(target.ConnectionString).Options);
     return new TelegramOutboxService(db, sp.GetRequiredService<ITelegramDelivery>(),
-        sp.GetRequiredService<TimeProvider>(), ownsContext: true);
+        sp.GetRequiredService<TimeProvider>(), ownsContext: true, logger: sp.GetRequiredService<ILogger<TelegramOutboxService>>());
 });
 builder.Services.AddHttpClient<ITelegramDelivery,TelegramDelivery>(client =>
 {
