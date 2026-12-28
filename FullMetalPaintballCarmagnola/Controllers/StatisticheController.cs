@@ -60,15 +60,20 @@ namespace Full_Metal_Paintball_Carmagnola.Controllers
                 annoRiferimento = "Anno precedente a ciascuna data proposta" });
         }
 
-        public async Task<IActionResult> Index(int? mese, int? annoStaff)
+        public async Task<IActionResult> Index(int? mese, int? annoStaff, int? anno = null)
         {
             var it = new CultureInfo("it-IT");
 
-            int meseCorrente = mese ?? DateTime.Now.Month;
-            int annoCorrente = DateTime.Now.Year;
+            var todayRome = TimeZoneInfo.ConvertTimeBySystemTimeZoneId(DateTime.UtcNow, "Europe/Rome").Date;
+            Services.StatisticsPeriod period;
+            try { period = Services.StatisticsPeriod.Create(mese, anno, todayRome); }
+            catch (ArgumentOutOfRangeException) { return BadRequest("Mese o anno non valido."); }
+            ViewBag.Period = period;
+            int meseCorrente = period.Month.Month;
+            int annoCorrente = period.Month.Year;
             int annoPrecedente = annoCorrente - 1;
             int annoStaffSelezionato = annoStaff ?? annoCorrente;
-            var oggi = DateTime.UtcNow.Date;
+            var oggi = period.Cutoff;
 
             var datiStoriciManuali = new Dictionary<int, Dictionary<int, int>>
             {

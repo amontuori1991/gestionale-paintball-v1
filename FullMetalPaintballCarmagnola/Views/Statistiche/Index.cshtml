@@ -5,6 +5,7 @@
     int meseCorrente = ViewBag.MeseCorrente;
     int annoCorrente = ViewBag.AnnoCorrente;
     int annoPrecedente = ViewBag.AnnoPrecedente;
+    var period = (Full_Metal_Paintball_Carmagnola.Services.StatisticsPeriod)ViewBag.Period;
     string labelMese = ViewBag.LabelMese;
     string oggiLabel = ViewBag.OggiLabel;
     string oggiLabelAnnoPrecedente = ViewBag.OggiLabelAnnoPrecedente;
@@ -91,9 +92,9 @@
         <div class="stats-period">
             <span class="stats-eyebrow">MESE A CONFRONTO</span>
             <div class="stats-month">
-                <a asp-action="Index" asp-route-mese="@(meseCorrente == 1 ? 12 : meseCorrente - 1)" asp-route-annoStaff="@annoStaffSelezionato" aria-label="Mese precedente">&larr;</a>
+                <a asp-action="Index" asp-route-mese="@period.Previous.Month" asp-route-anno="@period.Previous.Year" asp-route-annoStaff="@annoStaffSelezionato" aria-label="Mese precedente">&larr;</a>
                 <strong>@labelMese <span>@annoCorrente</span></strong>
-                <a asp-action="Index" asp-route-mese="@(meseCorrente == 12 ? 1 : meseCorrente + 1)" asp-route-annoStaff="@annoStaffSelezionato" aria-label="Mese successivo">&rarr;</a>
+                <a asp-action="Index" asp-route-mese="@period.Next.Month" asp-route-anno="@period.Next.Year" asp-route-annoStaff="@annoStaffSelezionato" aria-label="Mese successivo">&rarr;</a>
             </div>
         </div>
         <p>I totali includono le amichevoli attive.<br />Staff e tesseramenti restano separati.</p>
@@ -144,7 +145,7 @@
             <canvas id="chartYtd" role="img" aria-label="Andamento cumulativo delle partite"></canvas>
         </div>
         <div class="stats-chart-note">
-            Confronto cumulativo dall'inizio dell'anno fino ad oggi (@oggiLabel).
+            Confronto cumulativo dall'inizio dell'anno fino al @oggiLabel, incluse le partite future confermate nel periodo.
             Per l'anno precedente il confronto si ferma al corrispondente @oggiLabelAnnoPrecedente.
             Le linee tratteggiate rosse indicano le cancellate cumulative.
         </div>
@@ -219,6 +220,7 @@
         <div style="display:flex; justify-content:center; align-items:center; gap:12px; flex-wrap:wrap; margin-bottom:14px;">
             <a asp-action="Index"
                asp-route-mese="@meseCorrente"
+               asp-route-anno="@annoCorrente"
                asp-route-annoStaff="@annoStaffPrecedente"
                asp-fragment="staff-year-chart"
                class="btn btn-outline-primary"
@@ -228,6 +230,7 @@
             {
                 <a asp-action="Index"
                    asp-route-mese="@meseCorrente"
+                   asp-route-anno="@annoCorrente"
                    asp-route-annoStaff="@annoStaffSuccessivo.Value"
                    asp-fragment="staff-year-chart"
                    class="btn btn-outline-primary"
