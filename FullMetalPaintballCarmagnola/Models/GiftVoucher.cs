@@ -9,11 +9,13 @@ public sealed class GiftVoucherInput
     [Required, RegularExpression("package|amount")] public string Mode { get; set; } = "package";
     [Required, StringLength(100)] public string Recipient { get; set; } = "";
     [Required, StringLength(100)] public string Buyer { get; set; } = "";
-    [RegularExpression(@"\+?[0-9]{7,15}"), StringLength(16)] public string? Phone { get; set; }
+    private string? phone;
+    [RegularExpression(@"\+[1-9][0-9]{6,14}", ErrorMessage = "Inserisci un telefono valido con prefisso internazionale."), StringLength(16)]
+    public string? Phone { get => phone; set => phone = Services.VoucherPhone.Normalize(value); }
     [StringLength(100)] public string? From { get; set; }
     [StringLength(240)] public string? Dedication { get; set; }
     [Required, RegularExpression("Adulti|Kids")] public string Type { get; set; } = "Adulti";
-    [Range(1, 100)] public int People { get; set; } = 8;
+    [Range(1, 100)] public int People { get; set; } = 1;
     [Required, RegularExpression(@"^(1|1\.5|2)$")] public string Duration { get; set; } = "1.5";
     public bool Unlimited { get; set; }
     [Range(0, 2)] public int Rabbit { get; set; }
@@ -23,6 +25,12 @@ public sealed class GiftVoucherInput
     public bool ShowAmount { get; set; }
     [Required, RegularExpression("classico|compleanno|natale|valentino|ricorrenza")] public string Theme { get; set; } = "classico";
     public DateOnly IssuedOn { get; set; } = GiftVoucher.Today;
+    public GiftVoucherInput Duplicate() => new()
+    {
+        Buyer = Buyer, Phone = Phone, Mode = Mode, Type = Type, People = People,
+        Duration = Duration, Unlimited = Unlimited, Rabbit = Rabbit, Extras = Extras,
+        Amount = Mode == "amount" ? Amount : 0, ShowAmount = ShowAmount, Theme = Theme
+    };
     [System.Text.Json.Serialization.JsonIgnore] public string Summary => Mode == "amount"
         ? $"Buono a valore da {Amount:0.00} euro"
         : $"{Type} / {People} persone / {(Duration == "1.5" ? "1 ora e 30 minuti" : Duration == "1" ? "1 ora" : "2 ore")}";

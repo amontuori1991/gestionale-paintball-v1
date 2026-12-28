@@ -12,7 +12,7 @@
     <div class="voucher-fields">
         <label>Destinatario<input asp-for="Recipient" maxlength="100" required /></label>
         <label>Acquirente (solo gestionale)<input asp-for="Buyer" maxlength="100" required /></label>
-        <label>WhatsApp acquirente, con prefisso internazionale<input asp-for="Phone" type="tel" placeholder="+393461234567" /></label>
+        <label>WhatsApp acquirente<input asp-for="Phone" type="tel" placeholder="+39 346 123 4567" autocomplete="tel" /><small>Puoi incollare il numero con spazi e prefisso + o 00. Senza prefisso, per numeri fino a 10 cifre viene usato +39.</small></label>
         <label>Da parte di (facoltativo, sul buono)<input asp-for="From" maxlength="100" /></label>
     </div>
     <label>Dedica<textarea asp-for="Dedication" maxlength="240" rows="2"></textarea></label>

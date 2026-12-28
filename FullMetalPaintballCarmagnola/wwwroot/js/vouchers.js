@@ -1,5 +1,22 @@
 (() => {
     'use strict';
+    const phone = document.getElementById('Phone');
+    function normalizePhone() {
+        let value = (phone.value || '').replace(/[\s\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF()./\-]/g, '');
+        if (value.startsWith('00')) value = '+' + value.slice(2);
+        if (/^[0-9]+$/.test(value)) value = (value.length <= 10 ? '+39' : '+') + value;
+        phone.value = value;
+    }
+    if (phone) {
+        phone.addEventListener('paste', event => {
+            const text = event.clipboardData?.getData('text');
+            if (!text) return;
+            event.preventDefault(); phone.value = text; normalizePhone();
+            phone.dispatchEvent(new Event('input', {bubbles:true}));
+        });
+        phone.addEventListener('blur', normalizePhone);
+        phone.form?.addEventListener('submit', normalizePhone, true);
+    }
     const type = document.getElementById('Type');
     const unlimited = document.getElementById('Unlimited');
     const mode = document.getElementById('Mode');
@@ -83,18 +100,71 @@
         }
     }));
     const share = document.querySelector('[data-share-url]');
-    share?.addEventListener('click', async () => {
+    if (share) {
         const status = document.getElementById('share-status');
-        share.disabled = true;
-        try {
-            const response = await fetch(share.dataset.shareUrl);
-            if (!response.ok || !response.headers.get('content-type')?.startsWith('image/')) throw new Error('Download non disponibile. Ricarica la pagina.');
-            const file = new File([await response.blob()], share.dataset.shareName, {type:'image/jpeg'});
-            if (navigator.canShare?.({files:[file]})) await navigator.share({files:[file], title:'Il tuo buono regalo Full Metal'});
-            else status.textContent = 'Scarica il JPG con il pulsante dedicato e allegalo nella chat WhatsApp.';
-        } catch (error) { if(error.name !== 'AbortError') status.textContent = error.message; }
-        finally { share.disabled = false; }
-    });
+        status.textContent = 'Salva o condividi senza uscire dal gestionale. Su iPhone scegli Salva immagine o Salva su File dal menu di sistema.';
+        const saveDialog = document.createElement('dialog');
+        saveDialog.className = 'voucher-confirm-dialog';
+        saveDialog.setAttribute('aria-label', 'Salva il buono');
+        saveDialog.innerHTML = '<h2>Salva il buono</h2><p role="status">Preparazione file...</p><div class="voucher-actions"><button type="button" class="btn btn-dark" disabled>Salva / condividi</button><form method="dialog"><button class="btn btn-outline-dark">Chiudi</button></form></div>';
+        document.body.appendChild(saveDialog);
+        const save = saveDialog.querySelector('button');
+        const message = saveDialog.querySelector('p');
+        let file, controller, objectUrl;
+        function cleanup() {
+            controller?.abort();
+            if (objectUrl) URL.revokeObjectURL(objectUrl);
+            objectUrl = null; file = null;
+        }
+        saveDialog.addEventListener('close', cleanup);
+        window.addEventListener('pagehide', cleanup);
+        async function prepare(url, name, mime) {
+            cleanup(); save.disabled = true; message.textContent = 'Preparazione file...';
+            saveDialog.showModal();
+            controller = new AbortController();
+            const signal = controller.signal;
+            try {
+                const response = await fetch(url, {signal});
+                if (!response.ok || response.redirected || !response.headers.get('content-type')?.startsWith(mime))
+                    throw new Error('File non disponibile. Chiudi e riprova; se necessario aggiorna la pagina.');
+                const blob = await response.blob();
+                if (signal.aborted) return;
+                file = new File([blob], name, {type:mime});
+                save.disabled = false;
+                message.textContent = 'File pronto. Premi Salva / condividi: il gestionale rimane aperto.';
+                save.focus();
+            } catch (error) { if(error.name !== 'AbortError') message.textContent = error.message; }
+        }
+        save.addEventListener('click', async () => {
+            if (!file) return;
+            save.disabled = true;
+            try {
+                // Invoke directly from a fresh tap: Safari may discard activation during fetch.
+                if (navigator.canShare?.({files:[file]})) await navigator.share({files:[file], title:'Buono regalo Full Metal'});
+                else {
+                    if (objectUrl) URL.revokeObjectURL(objectUrl);
+                    objectUrl = URL.createObjectURL(file);
+                    const link = document.createElement('a');
+                    link.href = objectUrl; link.download = file.name; link.target = '_blank'; link.rel = 'noopener';
+                    document.body.appendChild(link); link.click(); link.remove();
+                }
+                message.textContent = 'Operazione inviata al dispositivo. Puoi chiudere questa finestra e continuare nel gestionale.';
+            } catch (error) {
+                message.textContent = error.name === 'AbortError' ? 'Operazione annullata. Puoi riprovare o chiudere.' : 'Salvataggio non riuscito. Riprova dal pulsante o chiudi.';
+            } finally { save.disabled = !file; }
+        });
+        share.addEventListener('click', () => prepare(share.dataset.shareUrl, share.dataset.shareName, 'image/jpeg'));
+        document.querySelectorAll('a[href*="Esporta"]').forEach(link => {
+            const format = new URL(link.href).searchParams.get('format');
+            if (!['pdf', 'jpg'].includes(format)) return;
+            link.download = share.dataset.shareName.replace(/\.jpg$/, '.' + format);
+            link.target = '_blank'; link.rel = 'noopener';
+            link.addEventListener('click', event => {
+                event.preventDefault();
+                prepare(link.href, link.download, format === 'pdf' ? 'application/pdf' : 'image/jpeg');
+            });
+        });
+    }
     const start = document.getElementById('scan-start');
     if (!start) return;
     const stop = document.getElementById('scan-stop');

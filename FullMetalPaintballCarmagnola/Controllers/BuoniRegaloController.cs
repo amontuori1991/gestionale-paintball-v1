@@ -44,6 +44,15 @@ public sealed class BuoniRegaloController(TesseramentoDbContext db, CompanyProfi
     }
 
     [Authorize(Roles = "Admin")]
+    public async Task<IActionResult> Duplica(Guid id)
+    {
+        var row = await db.GiftVouchers.AsNoTracking().SingleOrDefaultAsync(v => v.Id == id);
+        if (row == null) return NotFound();
+        await PreparePricing(null);
+        return View("Crea", row.Details.Duplicate());
+    }
+
+    [Authorize(Roles = "Admin")]
     public async Task<IActionResult> Crea(Guid? id)
     {
         if (id == null) { await PreparePricing(null); return View(new GiftVoucherInput()); }
@@ -62,6 +71,9 @@ public sealed class BuoniRegaloController(TesseramentoDbContext db, CompanyProfi
         if (id.HasValue && existing == null) return NotFound();
         if (existing != null && (existing.Version != version || existing.Redeemed || existing.Cancelled)) return Conflict("Il buono e' cambiato. Riapri la scheda.");
         var previous = existing?.Details;
+        ModelState.Remove(nameof(model.Phone));
+        if (model.Phone != null && VoucherPhone.ChatUrl(model.Phone) == null)
+            ModelState.AddModelError(nameof(model.Phone), "Inserisci un telefono valido con prefisso internazionale.");
         var catalog = await PreparePricing(previous);
         // Never trust a submitted price or price snapshot for a package.
         ModelState.Remove(nameof(model.Amount));
@@ -172,6 +184,7 @@ public sealed class BuoniRegaloController(TesseramentoDbContext db, CompanyProfi
         var row = await db.GiftVouchers.AsNoTracking().SingleOrDefaultAsync(v => v.Id == id);
         if (row == null) return NotFound();
         var m = row.Details;
+        ViewBag.ChatUrl = VoucherPhone.ChatUrl(m.Phone);
         var phone = Regex.Replace(m.Phone ?? "", "[^0-9]", "");
         if (phone.Length > 0)
         {

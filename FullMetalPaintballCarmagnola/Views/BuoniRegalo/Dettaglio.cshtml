@@ -13,6 +13,8 @@
     <p>Acquirente: @m.Buyer &middot; @m.Phone<br />Importo: @m.Amount.ToString("C") &middot; Pagamento: @(Model.Paid ? "confermato" : "da confermare")</p>
     <div class="voucher-actions">
     @if(ViewBag.PaymentUrl is string payment && !Model.Paid && !Model.Cancelled){<a href="@payment" target="_blank" rel="noopener" class="btn btn-outline-success">WhatsApp coordinate pagamento</a>}
+    @if(ViewBag.ChatUrl is string chat){<a href="@chat" target="_blank" rel="noopener noreferrer" class="btn btn-outline-success">Apri chat WhatsApp</a>}
+    @if(User.IsInRole("Admin")){<a asp-action="Duplica" asp-route-id="@Model.Id" class="btn btn-outline-dark">Duplica come nuovo</a>}
     @if(User.IsInRole("Admin") && !Model.Redeemed && !Model.Cancelled){<a asp-action="Crea" asp-route-id="@Model.Id" class="btn btn-outline-dark">Modifica</a>}
     </div>
     @if(User.IsInRole("Admin") && !Model.Paid && !Model.Cancelled){
