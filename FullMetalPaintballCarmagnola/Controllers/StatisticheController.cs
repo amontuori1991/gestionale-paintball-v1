@@ -646,7 +646,9 @@ namespace Full_Metal_Paintball_Carmagnola.Controllers
             ViewBag.PartiteColpiIllimitatiPerAnno = partiteColpiIllimitatiPerAnno;
             ViewBag.AnnoStaffSelezionato = annoStaffSelezionato;
             ViewBag.AnnoStaffPrecedente = annoStaffSelezionato - 1;
-            ViewBag.AnnoStaffSuccessivo = annoStaffSelezionato < annoCorrente ? annoStaffSelezionato + 1 : (int?)null;
+            var ultimoAnnoStaff = Math.Max(Math.Max(annoCorrente, todayRome.Year),
+                confermateDbGrouped.Select(r => r.Year).DefaultIfEmpty(annoCorrente).Max());
+            ViewBag.AnnoStaffSuccessivo = annoStaffSelezionato < ultimoAnnoStaff ? annoStaffSelezionato + 1 : (int?)null;
             ViewBag.StaffPartiteLabels = staffPartiteAnno.Select(row => row.Staff).ToList();
             ViewBag.StaffPartiteValues = staffPartiteAnno.Select(row => row.Count).ToList();
             ViewBag.StaffPartiteTotale = staffPartiteAnno.Sum(row => row.Count);

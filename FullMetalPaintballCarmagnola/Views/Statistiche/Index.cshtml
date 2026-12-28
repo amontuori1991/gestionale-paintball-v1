@@ -92,9 +92,9 @@
         <div class="stats-period">
             <span class="stats-eyebrow">MESE A CONFRONTO</span>
             <div class="stats-month">
-                <a asp-action="Index" asp-route-mese="@period.Previous.Month" asp-route-anno="@period.Previous.Year" asp-route-annoStaff="@annoStaffSelezionato" aria-label="Mese precedente">&larr;</a>
+                <a asp-action="Index" asp-route-mese="@period.Previous.Month" asp-route-anno="@period.Previous.Year" asp-route-annoStaff="@(annoStaffSelezionato == annoCorrente ? period.Previous.Year : annoStaffSelezionato)" aria-label="Mese precedente">&larr;</a>
                 <strong>@labelMese <span>@annoCorrente</span></strong>
-                <a asp-action="Index" asp-route-mese="@period.Next.Month" asp-route-anno="@period.Next.Year" asp-route-annoStaff="@annoStaffSelezionato" aria-label="Mese successivo">&rarr;</a>
+                <a asp-action="Index" asp-route-mese="@period.Next.Month" asp-route-anno="@period.Next.Year" asp-route-annoStaff="@(annoStaffSelezionato == annoCorrente ? period.Next.Year : annoStaffSelezionato)" aria-label="Mese successivo">&rarr;</a>
             </div>
         </div>
         <p>I totali includono le amichevoli attive.<br />Staff e tesseramenti restano separati.</p>
@@ -138,16 +138,21 @@
     <!-- GRAFICO 4: Progressivo YTD -->
     <div class="chart-card stats-wide stats-trend">
         <h3>
-            Progressivo YTD: @annoCorrente vs @annoPrecedente
+            Progressivo partite: @annoCorrente vs @annoPrecedente
             <span style="font-size:.8rem; font-weight:400; opacity:.8;">(dal 01/01 al @oggiLabel)</span>
         </h3>
+        <p class="stats-chart-note">
+            Confermate: <strong>@annoCorrente: @(ytdCorrenteValues?.LastOrDefault() ?? 0)</strong>
+            · <strong>@annoPrecedente: @(ytdPrecedenteValues?.LastOrDefault() ?? 0)</strong>.
+            @if (meseCorrente == 1) { <span>A gennaio il confronto mostra un solo mese, quindi viene rappresentato a barre.</span> }
+        </p>
         <div class="stats-chart">
             <canvas id="chartYtd" role="img" aria-label="Andamento cumulativo delle partite"></canvas>
         </div>
         <div class="stats-chart-note">
             Confronto cumulativo dall'inizio dell'anno fino al @oggiLabel, incluse le partite future confermate nel periodo.
             Per l'anno precedente il confronto si ferma al corrispondente @oggiLabelAnnoPrecedente.
-            Le linee tratteggiate rosse indicano le cancellate cumulative.
+            Le serie rosse indicano le partite cancellate.
         </div>
     </div>
 
@@ -604,7 +609,7 @@
     const chart3CustomLabels = anni.map(a => {
         const val = totalsPerYear[a] || 0;
         if (a === topYearOverall) return `TOP: ${a} - ${val}`;
-        if (a === currentYear)    return `${a} (in corso): ${val}`;
+        if (a === currentYear)    return `${a} (selezionato): ${val}`;
         return `${a}: ${val}`;
     });
 
@@ -824,6 +829,7 @@
     // CHART 4: Progressivo YTD (line chart)
     // =============================================================================
     const ytdLabels     = @Html.Raw(Json.Serialize(ytdLabels));
+    const singleYtdMonth = ytdLabels.length === 1;
     const ytdCorrente   = @Html.Raw(Json.Serialize(ytdCorrenteValues));
     const ytdPrecedente = @Html.Raw(Json.Serialize(ytdPrecedenteValues));
     const ytdCancCurr   = @Html.Raw(Json.Serialize(ytdCancellateCorrenteValues));
@@ -835,15 +841,16 @@
     const comuneMapPoints = @Html.Raw(Json.Serialize(comuneMapPoints ?? new List<Full_Metal_Paintball_Carmagnola.Controllers.StatisticheComuneMappaPunto>()));
     const europeMapCountries = @Html.Raw(Json.Serialize(europeMapCountries ?? new List<Full_Metal_Paintball_Carmagnola.Controllers.StatisticheNazioneMappaDato>()));
 new Chart(document.getElementById('chartYtd').getContext('2d'), {
-        type: 'line',
+        type: singleYtdMonth ? 'bar' : 'line',
         data: {
             labels: ytdLabels,
             datasets: [
                 {
                     label: `Confermate ${currentYear}`,
                     data: ytdCorrente,
+                    valueLabels: singleYtdMonth,
                     borderColor: COLOR_BORDER_CURR,
-                    backgroundColor: 'rgba(59,130,246,0.12)',
+                    backgroundColor: singleYtdMonth ? COLOR_CONF_CURR : 'rgba(59,130,246,0.12)',
                     borderWidth: 2.5,
                     pointRadius: 5,
                     pointHoverRadius: 7,
@@ -853,8 +860,9 @@ new Chart(document.getElementById('chartYtd').getContext('2d'), {
                 {
                     label: `Confermate @annoPrecedente`,
                     data: ytdPrecedente,
+                    valueLabels: singleYtdMonth,
                     borderColor: COLOR_BORDER_PREV,
-                    backgroundColor: 'rgba(59,130,246,0.06)',
+                    backgroundColor: singleYtdMonth ? COLOR_CONF_PREV : 'rgba(59,130,246,0.06)',
                     borderWidth: 2,
                     borderDash: [6, 3],
                     pointRadius: 4,
@@ -865,8 +873,9 @@ new Chart(document.getElementById('chartYtd').getContext('2d'), {
                 {
                     label: `Cancellate ${currentYear}`,
                     data: ytdCancCurr,
+                    valueLabels: singleYtdMonth,
                     borderColor: COLOR_BORDER_CANC,
-                    backgroundColor: 'rgba(220,38,38,0.08)',
+                    backgroundColor: singleYtdMonth ? COLOR_BORDER_CANC : 'rgba(220,38,38,0.08)',
                     borderWidth: 2,
                     borderDash: [4, 4],
                     pointRadius: 4,
@@ -878,8 +887,9 @@ new Chart(document.getElementById('chartYtd').getContext('2d'), {
                 {
                     label: `Cancellate @annoPrecedente`,
                     data: ytdCancPrev,
+                    valueLabels: singleYtdMonth,
                     borderColor: COLOR_BORDER_CANC_L,
-                    backgroundColor: 'rgba(220,38,38,0.04)',
+                    backgroundColor: singleYtdMonth ? COLOR_BORDER_CANC_L : 'rgba(220,38,38,0.04)',
                     borderWidth: 1.5,
                     borderDash: [3, 5],
                     pointRadius: 3,
@@ -911,10 +921,12 @@ new Chart(document.getElementById('chartYtd').getContext('2d'), {
                     title: { display: true, text: 'Partite cumulative' }
                 },
                 x: {
+                    offset: singleYtdMonth,
                     title: { display: true, text: 'Mese' }
                 }
             }
-        }
+        },
+        plugins: singleYtdMonth ? [barLabelPlugin] : []
     });
 
     // =============================================================================
