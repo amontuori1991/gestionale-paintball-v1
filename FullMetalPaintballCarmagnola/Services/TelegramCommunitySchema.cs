@@ -39,6 +39,12 @@ public static class TelegramCommunitySchema
 
     // Read-only gate. Never initialize schema as a side effect of an HTTP request.
     public static async Task<bool> IsAvailableAsync(TesseramentoDbContext db,CancellationToken ct=default)
+        => (await CheckAsync(db,null,ct)).Available;
+
+    // Fold scheduling hints into the existing version read. Requests and legacy
+    // passes still check just the version. An empty queue needs no direct session.
+    internal static async Task<(bool Available,bool Work,bool Maintenance)> CheckAsync(
+        TesseramentoDbContext db,DateTimeOffset? until,CancellationToken ct)
     {
         await db.Database.OpenConnectionAsync(ct);
         try
@@ -59,9 +65,21 @@ public static class TelegramCommunitySchema
                    AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='telegram_community' AND table_name='participants' AND column_name='revision')
                    AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='telegram_community' AND table_name='matches' AND column_name='booking_checked_at')
                 """,conn);
-            if(!(bool)(await check.ExecuteScalarAsync(ct))!)return false;
-            await using var version=new NpgsqlCommand("SELECT version FROM telegram_community.schema_version WHERE singleton",conn);
-            return await version.ExecuteScalarAsync(ct) is int installed && installed==CurrentVersion;
+            if(!(bool)(await check.ExecuteScalarAsync(ct))!)return default;
+            const string schedule = """
+                SELECT version,
+                    EXISTS(SELECT 1 FROM telegram_community.notifications WHERE state IN ('pending','sending')),
+                    EXISTS(SELECT 1 FROM telegram_community.matches WHERE status='confirmed'
+                        OR (status IN ('forming','pending_staff') AND
+                            (starts_at<=@until OR (active_count<8 AND deadline_at<=@until))))
+                FROM telegram_community.schema_version WHERE singleton
+                """;
+            await using var version=new NpgsqlCommand(until.HasValue ? schedule :
+                "SELECT version FROM telegram_community.schema_version WHERE singleton",conn);
+            if(until.HasValue)version.Parameters.AddWithValue("until",until.Value);
+            await using var reader=await version.ExecuteReaderAsync(ct);
+            if(!await reader.ReadAsync(ct) || reader.GetInt32(0)!=CurrentVersion)return default;
+            return (true,!until.HasValue || reader.GetBoolean(1),until.HasValue && reader.GetBoolean(2));
         }
         finally{await db.Database.CloseConnectionAsync();}
     }

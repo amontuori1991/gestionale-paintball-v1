@@ -31,8 +31,21 @@ public sealed class TelegramWebhookController(
             var started=System.Diagnostics.Stopwatch.StartNew();
             if(!await ingress.SchemaAvailableAsync(cancellationToken))return StatusCode(503);
             var schemaMs=started.ElapsedMilliseconds;
+            using var watch=wakeup?.BeforeWrite(settings);
             var result=await ingress.RecordAsync(json.RootElement, settings, cancellationToken);
-            if(result==TelegramIngressResult.Recorded) wakeup?.Notify();
+            if(result is TelegramIngressResult.Recorded or TelegramIngressResult.Duplicate)
+            {
+                // A previous instance may have committed but died before signalling.
+                // Only known read-only navigation can skip deadline recalculation.
+                bool navigation=TelegramPrivateWizard.TryParse(json.RootElement,out var input) &&
+                    input!.Action is "menu" or "help" or "privacy" or "privacy_rights" or "privacy_retention"
+                        or "browse" or "mine";
+                watch?.Finish(!navigation);
+                if(navigation)
+                    wakeup?.NotifyDispatch();
+                else
+                    wakeup?.Notify();
+            }
             logger?.LogInformation("Telegram ingress: schema {SchemaMs} ms, processing {ProcessMs} ms, total {ElapsedMs} ms ({Result})",schemaMs,started.ElapsedMilliseconds-schemaMs,started.ElapsedMilliseconds,result);
             return Ok();
         }

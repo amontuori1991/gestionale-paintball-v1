@@ -17,7 +17,7 @@ public sealed class TelegramAdminController(TesseramentoDbContext db,TelegramCon
         => options.Value.IsReady && await TelegramCommunitySchema.IsAvailableAsync(db,ct);
 
     [HttpGet]
-    public async Task<IActionResult> Index(CancellationToken ct)
+    public async Task<IActionResult> Index(CancellationToken ct,bool reviewsOnly=false,int reviewPage=1)
     {
         if(!await SchemaAvailableAsync(ct))return View(new TelegramAdminPage(false,[],0,0));
         await db.Database.OpenConnectionAsync(ct);
@@ -26,15 +26,29 @@ public sealed class TelegramAdminController(TesseramentoDbContext db,TelegramCon
             var conn=(NpgsqlConnection)db.Database.GetDbConnection();
             await using(var check=new NpgsqlCommand("SELECT to_regclass('telegram_community.matches') IS NOT NULL AND to_regclass('telegram_community.notifications') IS NOT NULL",conn))
                 if(!(bool)(await check.ExecuteScalarAsync(ct))!)return View(new TelegramAdminPage(false,[],0,0));
+            var page=reviewsOnly?Math.Max(1,reviewPage):1;
+            ViewData["ReviewsOnly"]=reviewsOnly;
+            ViewData["ReviewPage"]=page;
             List<TelegramAdminMatch> matches=[];
             await using(var cmd=new NpgsqlCommand("""
                 SELECT id,category,pricing_code,starts_at,duration_minutes,price_per_player,active_count,capacity,CASE WHEN status='confirmed' AND booking_review_required THEN 'review' ELSE status END,booking_id,
                     (SELECT COALESCE(sum(quantity),0)::int FROM telegram_community.participants p WHERE p.match_id=m.id AND p.state='waiting'),listino_id
                 FROM telegram_community.matches m
-                ORDER BY CASE WHEN status='pending_staff' THEN 0 WHEN status='forming' THEN 1 ELSE 2 END,starts_at DESC LIMIT 100
+                WHERE NOT @reviews OR (status='confirmed' AND booking_review_required)
+                ORDER BY CASE WHEN status='pending_staff' THEN 0 WHEN status='forming' THEN 1 ELSE 2 END,starts_at DESC,id
+                LIMIT 101 OFFSET @offset
                 """,conn))
-            await using(var r=await cmd.ExecuteReaderAsync(ct))
+            {
+                cmd.Parameters.AddWithValue("reviews",reviewsOnly);
+                cmd.Parameters.AddWithValue("offset",100L*(page-1));
+                await using var r=await cmd.ExecuteReaderAsync(ct);
                 while(await r.ReadAsync(ct))matches.Add(new(r.GetGuid(0),r.GetString(1),r.GetString(2),new DateTimeOffset(r.GetDateTime(3)),r.GetInt32(4),r.GetDecimal(5),r.GetInt32(6),r.GetInt32(7),r.GetString(8),r.IsDBNull(9)?null:r.GetInt32(9),r.GetInt32(10),r.GetInt16(11)));
+                if(matches.Count>100)
+                {
+                    matches.RemoveAt(100);
+                    ViewData["MoreReviews"]=reviewsOnly;
+                }
+            }
             var eligible=matches.Where(m=>m.Status=="pending_staff" && m.Start>DateTimeOffset.UtcNow).ToList();
             if(eligible.Count>0)
             {
@@ -69,7 +83,9 @@ public sealed class TelegramAdminController(TesseramentoDbContext db,TelegramCon
         if(!await SchemaAvailableAsync(ct))return NotFound();
         var actor=User.FindFirstValue(ClaimTypes.NameIdentifier);
         if(string.IsNullOrWhiteSpace(actor))return Forbid();
+        using var watch=wakeup?.BeforeWrite(settings);
         var result=await confirmation.LinkExistingAsync(matchId,bookingId,actor,settings.CommunityChatId,settings.StaffChatId,ct);
+        watch?.Finish(true);
         if(result.Code=="confirmed") wakeup?.Notify();
         TempData["TelegramAdminMessage"]=result.Code switch
         {
@@ -93,7 +109,9 @@ public sealed class TelegramAdminController(TesseramentoDbContext db,TelegramCon
         if(!await SchemaAvailableAsync(ct))return NotFound();
         var actor=User.FindFirstValue(ClaimTypes.NameIdentifier);
         if(string.IsNullOrWhiteSpace(actor))return Forbid();
+        using var watch=wakeup?.BeforeWrite(settings);
         var result=await sync.RestoreAsync(matchId,actor,settings.CommunityChatId,settings.StaffChatId,ct);
+        watch?.Finish(true);
         if(result=="restored") wakeup?.Notify();
         TempData["TelegramAdminMessage"]=result=="restored"?"Conferma ripristinata. Notifiche accodate.":"Ripristino non consentito: verifica che la prenotazione coincida con le condizioni originali e sia ancora futura.";
         return RedirectToAction(nameof(Index));
@@ -151,7 +169,9 @@ public sealed class TelegramAdminController(TesseramentoDbContext db,TelegramCon
         if(!await SchemaAvailableAsync(ct))return NotFound();
         var actor=User.FindFirstValue(ClaimTypes.NameIdentifier);
         if(string.IsNullOrWhiteSpace(actor))return Forbid();
+        using var watch=wakeup?.BeforeWrite(settings);
         var result=await cancellation.CancelAsync(matchId,actor,acknowledgeLinkedBooking,settings.CommunityChatId,settings.StaffChatId,ct);
+        watch?.Finish(true);
         if(result=="cancelled") wakeup?.Notify();
         TempData["TelegramAdminMessage"]=result switch
         {

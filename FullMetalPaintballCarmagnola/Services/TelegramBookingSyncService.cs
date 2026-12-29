@@ -15,7 +15,7 @@ public sealed class TelegramBookingSyncService(TesseramentoDbContext db,TimeProv
         if(start.AddMinutes(duration)<=now)return "completed";
         return null;
     }
-    public async Task<int> ReconcileAsync(long communityChat,long staffChat,int limit=25,CancellationToken ct=default)
+    public async Task<int> ReconcileAsync(long communityChat,long staffChat,int limit=25,CancellationToken ct=default, bool reduceWrites=false)
     {
         if(communityChat>=0||staffChat>=0||communityChat==staffChat||limit is <1 or >100)throw new ArgumentException("Invalid reconciliation configuration.");
         var now=clock.GetUtcNow();
@@ -26,16 +26,16 @@ public sealed class TelegramBookingSyncService(TesseramentoDbContext db,TimeProv
         var tr=(NpgsqlTransaction)tx.GetDbTransaction();
         // Keep the original match and booking ID for audit. Review is a separate flag,
         // because the existing schema permits booking IDs only in confirmed/completed/cancelled.
-        List<(Guid Id,int Booking,string Category,string Code,short Listino,int Count,int Duration,DateTimeOffset Start,bool Review)> rows=[];
+        List<(Guid Id,int Booking,string Category,string Code,short Listino,int Count,int Duration,DateTimeOffset Start,bool Review,bool Unchecked)> rows=[];
         await using(var cmd=new NpgsqlCommand("""
-            SELECT id,booking_id,category,pricing_code,listino_id,active_count,duration_minutes,starts_at,booking_review_required
+            SELECT id,booking_id,category,pricing_code,listino_id,active_count,duration_minutes,starts_at,booking_review_required,booking_checked_at IS NULL
             FROM telegram_community.matches WHERE status='confirmed' 
             ORDER BY booking_checked_at NULLS FIRST,starts_at,id LIMIT @limit FOR UPDATE SKIP LOCKED
             """,conn,tr))
         {
             cmd.Parameters.AddWithValue("limit",limit);
             await using var r=await cmd.ExecuteReaderAsync(ct);
-            while(await r.ReadAsync(ct))rows.Add((r.GetGuid(0),r.GetInt32(1),r.GetString(2),r.GetString(3),r.GetInt16(4),r.GetInt32(5),r.GetInt32(6),new DateTimeOffset(r.GetDateTime(7)),r.GetBoolean(8)));
+            while(await r.ReadAsync(ct))rows.Add((r.GetGuid(0),r.GetInt32(1),r.GetString(2),r.GetString(3),r.GetInt16(4),r.GetInt32(5),r.GetInt32(6),new DateTimeOffset(r.GetDateTime(7)),r.GetBoolean(8),r.GetBoolean(9)));
         }
         int changed=0;
         foreach(var row in rows)
@@ -44,8 +44,12 @@ public sealed class TelegramBookingSyncService(TesseramentoDbContext db,TimeProv
             var next=NextState(booking,row.Category,row.Code,row.Listino,row.Count,row.Duration,row.Start,now);
             if(next==null && (await BookingSlotGuard.IsClosedAsync(db,booking!.Data,booking.OraInizio,booking.Durata,ct) ||
                 await BookingSlotGuard.CheckAsync(db,booking.Data,booking.OraInizio,booking.Durata,booking.Id,ct)!=null))next="review";
-            await db.Database.ExecuteSqlInterpolatedAsync($"UPDATE telegram_community.matches SET booking_checked_at={now} WHERE id={row.Id}",ct);
-            if(next==null || (row.Review && next!="cancelled"))continue;
+            // The marker rotates full batches. With room left we checked every unlocked
+            // candidate. Preserve the first check and every transition, including deletion.
+            var transitionNeeded = next!=null && (!row.Review || next=="cancelled");
+            if(!reduceWrites || rows.Count==limit || row.Unchecked || transitionNeeded)
+                await db.Database.ExecuteSqlInterpolatedAsync($"UPDATE telegram_community.matches SET booking_checked_at={now} WHERE id={row.Id}",ct);
+            if(!transitionNeeded)continue;
             if(next=="review")
                 await db.Database.ExecuteSqlInterpolatedAsync($"UPDATE telegram_community.matches SET booking_review_required=true,updated_at={now} WHERE id={row.Id}",ct);
             else

@@ -30,6 +30,10 @@ public sealed class TelegramPrivacyService(TesseramentoDbContext db,TimeProvider
     // Explicit, bounded retention run. Keep audit rows for active matches and
     // blocked users. Never delete a match while delivery is pending or sending.
     public async Task<int> PruneHistoryAsync(CancellationToken ct=default)
+        => await TryPruneHistoryAsync(ct) ?? 0;
+
+    // Distinguish an unavailable advisory lock from a completed empty scan.
+    internal async Task<int?> TryPruneHistoryAsync(CancellationToken ct)
     {
         var now=clock.GetUtcNow();
         var d30=now.AddDays(-30);
@@ -39,7 +43,7 @@ public sealed class TelegramPrivacyService(TesseramentoDbContext db,TimeProvider
         await using var tx=await db.Database.BeginTransactionAsync(ct);
         // Skip rather than delay interactive participation.
         var locked=await db.Database.SqlQueryRaw<bool>("SELECT pg_try_advisory_xact_lock(714620023) AS \"Value\"").ToListAsync(ct);
-        if(locked.Count!=1 || !locked[0])return 0;
+        if(locked.Count!=1 || !locked[0])return null;
         var count=await db.Database.ExecuteSqlInterpolatedAsync($"""
             DELETE FROM telegram_community.proposal_drafts WHERE telegram_user_id IN
             (SELECT telegram_user_id FROM telegram_community.proposal_drafts

@@ -179,9 +179,13 @@ public sealed class TelegramPrivateWizard(TesseramentoDbContext db, TelegramProp
         }
         if(!rows.Any(row=>row.Any(button=>button.callback_data=="menu:home"))) rows.Add([new("Menu principale","menu:home")]);
         var payload=JsonSerializer.Serialize(new{ text=message, reply_markup=new{inline_keyboard=rows}, callback_query_id=input.CallbackId });
+        // A transaction can start first but wait behind a later participation change.
+        // Mark first eligibility at enqueue, after serialization. Keep created_at for retention.
+        bool participationReply=input.Action is "join_q" or "join_qa" or "join_qn" or "join_x";
         await db.Database.ExecuteSqlInterpolatedAsync($"""
-            INSERT INTO telegram_community.notifications(id,chat_id,dedupe_key,kind,payload)
-            VALUES ({Guid.NewGuid()},{input.UserId},{"wizard:"+input.UpdateId},{(privateInfo?"privacy_reply":"wizard_reply")},CAST({payload} AS jsonb))
+            INSERT INTO telegram_community.notifications(id,chat_id,dedupe_key,kind,payload,next_attempt_at)
+            VALUES ({Guid.NewGuid()},{input.UserId},{"wizard:"+input.UpdateId},{(privateInfo?"privacy_reply":"wizard_reply")},CAST({payload} AS jsonb),
+                CASE WHEN {participationReply} THEN statement_timestamp() ELSE now() END)
             ON CONFLICT (dedupe_key) DO NOTHING
             """,ct);
         await tx.CommitAsync(ct);

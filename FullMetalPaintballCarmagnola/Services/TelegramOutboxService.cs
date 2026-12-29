@@ -8,7 +8,11 @@ using Npgsql;
 
 namespace Full_Metal_Paintball_Carmagnola.Services;
 
-public sealed record TelegramDeliveryResult(string Outcome,long? MessageId=null,int RetrySeconds=0);
+public sealed record TelegramDeliveryResult(string Outcome,long? MessageId=null,int RetrySeconds=0)
+{
+    // An acknowledgement may be throttled while the actual message succeeds.
+    public int AckPauseSeconds { get; init; }
+}
 public interface ITelegramDelivery
 {
     Task<TelegramDeliveryResult> SendAsync(TelegramWebhookSettings settings,long chat,string text,JsonElement? markup,string? callback,CancellationToken ct,long? editMessageId=null);
@@ -19,14 +23,54 @@ public sealed class TelegramDelivery(HttpClient http):ITelegramDelivery
     {
         if(!settings.CanDeliver) return new("failed");
         var url="https://api.telegram.org/bot"+settings.BotToken+"/";
-        // Callback acknowledgement is best effort; never retry the message solely because it failed.
-        if(!string.IsNullOrEmpty(callback))
-        {
-            try { using var ack=await http.PostAsJsonAsync(url+"answerCallbackQuery",new{callback_query_id=callback},ct); }
-            catch(Exception ex) when(ex is HttpRequestException or TaskCanceledException) { if(ct.IsCancellationRequested)throw; }
-        }
+        if(string.IsNullOrEmpty(callback))
+            return await SendContentAsync(settings,url,chat,text,markup,editMessageId,null,ct);
+
+        // Only a claimed, committed reply can acknowledge a tap. No success text,
+        // background queue or detached requests. Keep the dispatcher lock until both finish.
+        using var budget=CancellationTokenSource.CreateLinkedTokenSource(ct);
+        if(!settings.LegacyDeliveryTiming) budget.CancelAfter(TimeSpan.FromMilliseconds(250));
+        var ack=AcknowledgeAsync(url,callback,budget.Token);
+        if(settings.LegacyDeliveryTiming)await ack;
+        TelegramDeliveryResult result;
+        int pause;
         try
         {
+            result=await SendContentAsync(settings,url,chat,text,markup,editMessageId,ack,ct);
+        }
+        finally { pause=await ack; }
+        return pause>0 ? result with { AckPauseSeconds=pause } : result;
+    }
+
+    private async Task<int> AcknowledgeAsync(string url,string callback,CancellationToken ct)
+    {
+        try
+        {
+            using var response=await http.PostAsJsonAsync(url+"answerCallbackQuery",new{callback_query_id=callback},ct);
+            if((int)response.StatusCode!=429)return 0;
+            try
+            {
+                using var json=JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct));
+                return RetryAfter(json.RootElement);
+            }
+            catch(Exception ex) when(ex is JsonException or InvalidOperationException or OperationCanceledException or HttpRequestException)
+            { return 60; }
+        }
+        catch(Exception ex) when(ex is HttpRequestException or OperationCanceledException)
+        { return 0; }
+    }
+
+    private static int RetryAfter(JsonElement root)
+        => root.TryGetProperty("parameters",out var p) && p.TryGetProperty("retry_after",out var retry)
+            && retry.TryGetInt32(out var n) ? Math.Clamp(n,1,86400) : 60;
+
+    private async Task<TelegramDeliveryResult> SendContentAsync(TelegramWebhookSettings settings,string url,
+        long chat,string text,JsonElement? markup,long? editMessageId,Task<int>? ack,CancellationToken ct)
+    {
+        try
+        {
+            if(ack is { IsCompletedSuccessfully:true } && ack.Result>0)
+                return new("retry",null,ack.Result);
             if(markup.HasValue) markup=await TelegramContactLinks.ResolveAsync(http,url,settings.CommunityChatId,markup.Value,ct);
             var body=new Dictionary<string,object>{{"chat_id",chat},{"text",text}};
             if(markup.HasValue)body["reply_markup"]=markup.Value;
@@ -35,6 +79,9 @@ public sealed class TelegramDelivery(HttpClient http):ITelegramDelivery
                 body["message_id"]=editMessageId.Value;
                 if(!markup.HasValue)body["reply_markup"]=new{inline_keyboard=Array.Empty<object>()};
             }
+            ct.ThrowIfCancellationRequested();
+            if(ack is { IsCompletedSuccessfully:true } && ack.Result>0)
+                return new("retry",null,ack.Result);
             using var response=await http.PostAsJsonAsync(url+(editMessageId.HasValue?"editMessageText":"sendMessage"),body,ct);
             using var json=JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct));
             var root=json.RootElement;
@@ -50,9 +97,7 @@ public sealed class TelegramDelivery(HttpClient http):ITelegramDelivery
                 return new("sent",editMessageId);
             if((int)response.StatusCode==429)
             {
-                int seconds=60;
-                if(root.TryGetProperty("parameters",out var p)&&p.TryGetProperty("retry_after",out var retry)&&retry.TryGetInt32(out var n))seconds=Math.Clamp(n,1,86400);
-                return new("retry",null,seconds);
+                return new("retry",null,RetryAfter(root));
             }
             // Network/5xx outcome may have been accepted: fail closed rather than duplicate.
             return new((int)response.StatusCode>=500?"uncertain":"failed");
@@ -65,9 +110,14 @@ public sealed class TelegramOutboxService(TesseramentoDbContext db,ITelegramDeli
 {
     public void Dispose(){if(ownsContext)db.Dispose();}
     public async ValueTask DisposeAsync(){if(ownsContext)await db.DisposeAsync();}
-    public async Task<int> DrainAsync(TelegramWebhookSettings settings,int limit=10,CancellationToken ct=default)
+    internal readonly record struct Pass(int Count, TimeSpan? WakeAfter = null);
+
+    public async Task<int> DrainAsync(TelegramWebhookSettings settings,int limit=10,CancellationToken ct=default,bool signalled=false)
+        => (await DrainPassAsync(settings,limit,ct,signalled)).Count;
+
+    internal async Task<Pass> DrainPassAsync(TelegramWebhookSettings settings,int limit,CancellationToken ct,bool signalled,bool lookAhead=false)
     {
-        if(!settings.CanDeliver)return 0;
+        if(!settings.CanDeliver)return default;
         if(limit is <1 or >50)throw new ArgumentOutOfRangeException(nameof(limit));
         // One dispatcher at a time across instances. Session lock is released in finally,
         // and no DB transaction is held during an external HTTP call.
@@ -78,8 +128,26 @@ public sealed class TelegramOutboxService(TesseramentoDbContext db,ITelegramDeli
         {
             await using(var lockCommand=new NpgsqlCommand("SELECT pg_try_advisory_lock(714620022)",dispatcherConnection))
                 locked=(bool)(await lockCommand.ExecuteScalarAsync(ct))!;
-            if(!locked)return 0;
-            return await DrainLockedAsync(settings,limit,ct);
+            if(!locked && signalled && !settings.LegacyDeliveryTiming)
+            {
+                // A local signal can race the current owner's final empty read or last
+                // batch. Queue once on the same session, never poll or hold a transaction.
+                await using var handoff=new NpgsqlCommand("SELECT pg_advisory_lock(714620022)",dispatcherConnection)
+                    { CommandTimeout=10 };
+                await handoff.ExecuteNonQueryAsync(ct);
+                locked=true;
+            }
+            if(!locked)
+            {
+                // A competing owner may already have published a pause before our startup.
+                // Only on contention, read its committed hint. Never deliver without the lock.
+                var hint=await ReadControlAsync(dispatcherConnection,null,ct,lookAhead);
+                if(hint is { } sample && sample.Remaining>TimeSpan.Zero)
+                    return new(0,sample.Remaining);
+                if(hint?.Upcoming is { } next)return new(0,next-hint.Value.Now);
+                return default;
+            }
+            return await DrainLockedAsync(settings,limit,ct,lookAhead);
         }
         finally
         {
@@ -95,24 +163,46 @@ public sealed class TelegramOutboxService(TesseramentoDbContext db,ITelegramDeli
         }
     }
 
-    private async Task<int> DrainLockedAsync(TelegramWebhookSettings settings,int limit,CancellationToken ct)
+    // Compare persisted deadlines only with PostgreSQL time. Return durations
+    // across the process boundary, never absolute instants for a host to interpret.
+    private static async Task<(DateTimeOffset Now,TimeSpan Remaining,DateTimeOffset? Upcoming)?> ReadControlAsync(
+        NpgsqlConnection connection,NpgsqlTransaction? transaction,CancellationToken ct,bool lookAhead)
+    {
+        // Only at startup, after a pulse or when following known work. No extra
+        // round trip or queue scan on periodic empty passes. The due index covers this hint.
+        const string control="SELECT paused_until,statement_timestamp() FROM telegram_community.delivery_control WHERE singleton";
+        const string scheduled="""
+            SELECT paused_until,statement_timestamp(),
+                (SELECT min(next_attempt_at) FROM telegram_community.notifications
+                 WHERE state='pending' AND next_attempt_at>statement_timestamp())
+            FROM telegram_community.delivery_control WHERE singleton
+            """;
+        await using var pause=new NpgsqlCommand(lookAhead?scheduled:control,connection,transaction);
+        await using var reader=await pause.ExecuteReaderAsync(ct);
+        if(!await reader.ReadAsync(ct))return null;
+        var now=reader.GetFieldValue<DateTimeOffset>(1);
+        return (now,reader.GetFieldValue<DateTimeOffset>(0)-now,
+            lookAhead && !reader.IsDBNull(2)?reader.GetFieldValue<DateTimeOffset>(2):null);
+    }
+
+    private async Task<Pass> DrainLockedAsync(TelegramWebhookSettings settings,int limit,CancellationToken ct,bool lookAhead)
     {
         int processed=0;
+        DateTimeOffset? upcoming=null;
         for(int i=0;i<limit;i++)
         {
-            var now=clock.GetUtcNow();
-            Guid id=Guid.Empty;Guid? match=null;long chat=0;string kind="",payload="";int attempts=0;DateTimeOffset created=now;
+            DateTimeOffset now;
+            Guid id=Guid.Empty;Guid? match=null;long chat=0;string kind="",payload="";int attempts=0;DateTimeOffset created=default;
             bool found=false;
             await using(var tx=await db.Database.BeginTransactionAsync(ct))
             {
                 var conn=(NpgsqlConnection)db.Database.GetDbConnection();
                 var tr=(NpgsqlTransaction)tx.GetDbTransaction();
-                await using(var pause=new NpgsqlCommand("SELECT paused_until>@now FROM telegram_community.delivery_control WHERE singleton",conn,tr))
-                {
-                    pause.Parameters.AddWithValue("now",now);
-                    // Fail closed on missing singleton.
-                    if(await pause.ExecuteScalarAsync(ct) is not bool paused || paused)return processed;
-                }
+                var control=await ReadControlAsync(conn,tr,ct,lookAhead && processed==0);
+                if(control is not { } sample)return new(processed); // fail closed
+                if(sample.Remaining>TimeSpan.Zero)return new(processed,sample.Remaining);
+                now=sample.Now;
+                if(processed==0)upcoming=sample.Upcoming;
                 // Expired sending leases are ambiguous: no blind replay of a potentially delivered message.
                 await db.Database.ExecuteSqlInterpolatedAsync($"""
                     UPDATE telegram_community.notifications SET state='failed',lease_until=NULL
@@ -135,7 +225,9 @@ public sealed class TelegramOutboxService(TesseramentoDbContext db,ITelegramDeli
                           AND prior.id<>notifications.id AND
                           (prior.state='sending' OR (prior.state='pending' AND (prior.created_at,prior.id)<(notifications.created_at,notifications.id)))))
                     
-                    ORDER BY CASE WHEN kind IN ('wizard_reply','privacy_reply') THEN 0 ELSE 1 END,created_at,id LIMIT 1 FOR UPDATE SKIP LOCKED
+                    ORDER BY CASE WHEN kind IN ('wizard_reply','privacy_reply') THEN 0 ELSE 1 END,
+                        CASE WHEN kind='wizard_reply' AND attempts=0 THEN next_attempt_at ELSE created_at END,
+                        created_at,id LIMIT 1 FOR UPDATE SKIP LOCKED
                     """,conn,tr))
                 {
                     cmd.Parameters.AddWithValue("now",now);
@@ -152,6 +244,7 @@ public sealed class TelegramOutboxService(TesseramentoDbContext db,ITelegramDeli
                 {
                     // Persist expired lease cleanup even when there is no pending notification.
                     await tx.CommitAsync(ct);
+                    if(upcoming>now)return new(processed,upcoming-now);
                     break;
                 }
                 await db.Database.ExecuteSqlInterpolatedAsync($"""
@@ -170,7 +263,7 @@ public sealed class TelegramOutboxService(TesseramentoDbContext db,ITelegramDeli
                 {
                     var text=p.GetProperty("text").GetString()!;
                     JsonElement? markup=p.TryGetProperty("reply_markup",out var m)?m:null;
-                    var callback=p.TryGetProperty("callback_query_id",out var cb)&&cb.ValueKind==JsonValueKind.String?cb.GetString():null;
+                    var callback=attempts==1 && p.TryGetProperty("callback_query_id",out var cb)&&cb.ValueKind==JsonValueKind.String?cb.GetString():null;
                     result=await delivery.SendAsync(settings,chat,text,markup,callback,ct);
                 }
                 else if(match.HasValue && kind is "proposal_created" or "participation_changed" or "threshold_changed" or "proposal_expired" or "waitlist_promoted" or "proposal_confirmed" or "booking_review_required" or "booking_cancelled" or "proposal_cancelled")
@@ -233,17 +326,27 @@ public sealed class TelegramOutboxService(TesseramentoDbContext db,ITelegramDeli
             }
             catch(Exception ex) when(ex is JsonException or InvalidOperationException or KeyNotFoundException)
             {result=new("failed");}
+            TimeSpan? pauseRemaining=null;
             var finish=clock.GetUtcNow();
             var state=result.Outcome=="sent"?"sent":result.Outcome=="retry"&&attempts<5?"pending":"failed";
             await using(var tx=await db.Database.BeginTransactionAsync(ct))
             {
-                if(result.Outcome=="retry")
+                if(result.Outcome=="retry" || result.AckPauseSeconds>0)
                 {
-                    var until=finish.AddSeconds(Math.Clamp(result.RetrySeconds,1,86400));
-                    await db.Database.ExecuteSqlInterpolatedAsync($"""
-                        UPDATE telegram_community.delivery_control SET paused_until=GREATEST(paused_until,{until}),updated_at={finish}
-                        WHERE singleton
-                        """,ct);
+                    var duration=TimeSpan.FromSeconds(Math.Clamp(Math.Max(result.RetrySeconds,result.AckPauseSeconds),1,86400));
+                    // One SQL instant for both the global deadline and the item's retry.
+                    // RETURNING captures a longer pause already stored by another writer.
+                    await using var update=new NpgsqlCommand("""
+                        UPDATE telegram_community.delivery_control
+                        SET paused_until=GREATEST(paused_until,statement_timestamp()+@duration),
+                            updated_at=statement_timestamp()
+                        WHERE singleton RETURNING paused_until,updated_at
+                        """,(NpgsqlConnection)db.Database.GetDbConnection(),(NpgsqlTransaction)tx.GetDbTransaction());
+                    update.Parameters.AddWithValue("duration",duration);
+                    await using var reader=await update.ExecuteReaderAsync(ct);
+                    if(!await reader.ReadAsync(ct))throw new InvalidOperationException("Missing delivery control");
+                    finish=reader.GetFieldValue<DateTimeOffset>(1);
+                    pauseRemaining=reader.GetFieldValue<DateTimeOffset>(0)-finish;
                 }
                 var changed=await db.Database.ExecuteSqlInterpolatedAsync($"""
                     UPDATE telegram_community.notifications SET state={state},lease_until=NULL,
@@ -260,80 +363,213 @@ public sealed class TelegramOutboxService(TesseramentoDbContext db,ITelegramDeli
             }
             logger?.LogInformation("Telegram outbox: {Kind}, queue {QueueMs} ms, delivery {DeliveryMs} ms, {Outcome}",kind,Math.Max(0,(long)(now-created).TotalMilliseconds),deliveryTimer.ElapsedMilliseconds,result.Outcome);
             processed++;
-            if(result.Outcome=="retry")break;
+            if(pauseRemaining.HasValue)return new(processed,pauseRemaining);
         }
-        return processed;
+        return new(processed);
     }
 }
 // Coalescing wake-up; durable outbox and periodic polling remain authoritative.
-public sealed class TelegramOutboxWakeup
+public sealed class TelegramOutboxWakeup(TimeProvider? timeProvider=null)
 {
-    private readonly SemaphoreSlim signal = new(0,1);
-    public void Notify() { try { signal.Release(); } catch(SemaphoreFullException) {} }
-    public Task<bool> WaitAsync(CancellationToken ct) => signal.WaitAsync(TimeSpan.FromSeconds(15),ct);
-}
+    // Volatile safety net for a local commit without its normal post-commit pulse.
+    // One alarm per instance, independent of the number of concurrent requests.
+    private readonly object gate=new();
+    private ITimer? alarm;
+    private int writing;
+    private bool checkDispatch,checkMaintenance;
 
-public sealed class TelegramCommunityWorker(IServiceScopeFactory scopes,IOptions<TelegramWebhookSettings> options,
-    ILogger<TelegramCommunityWorker> logger,TelegramOutboxWakeup wakeup):BackgroundService
-{
-    protected override Task ExecuteAsync(CancellationToken stoppingToken)
-        => Task.WhenAll(DispatchLoop(stoppingToken),MaintenanceLoop(stoppingToken));
-
-    private async Task DispatchLoop(CancellationToken ct)
+    internal sealed class WriteWatch(TelegramOutboxWakeup owner) : IDisposable
     {
-        while(!ct.IsCancellationRequested)
+        private bool closed;
+        public void Finish(bool maintenance)
         {
-            var settings=options.Value;
-            if(settings.CanDeliver)
+            lock(owner.gate)
             {
-                try
-                {
-                    using var scope=scopes.CreateScope();
-                    var db=scope.ServiceProvider.GetRequiredService<TesseramentoDbContext>();
-                    if(await TelegramCommunitySchema.IsAvailableAsync(db,ct))
-                    {
-                        var processed=await scope.ServiceProvider.GetRequiredService<TelegramOutboxService>().DrainAsync(settings,10,ct);
-                        if(processed==10) wakeup.Notify();
-                    }
-                }
-                catch(OperationCanceledException) when(ct.IsCancellationRequested){break;}
-                catch(Exception){logger.LogWarning("Telegram dispatcher cycle failed; inspect database and configuration.");}
+                if(closed)return;
+                closed=true;
+                owner.writing--;
+                owner.checkDispatch=true;
+                owner.checkMaintenance|=maintenance;
             }
-            await wakeup.WaitAsync(ct);
+        }
+        // Includes ambiguous transaction outcomes. Never acknowledge or replay here.
+        public void Dispose()=>Finish(true);
+    }
+
+    internal WriteWatch? BeforeWrite(TelegramWebhookSettings settings)
+    {
+        if(!settings.EconomyIdle || !settings.CanDeliver)return null;
+        lock(gate)
+        {
+            if(alarm==null)
+            {
+                // Do not keep the request's ExecutionContext alive during long writes.
+                using var flow=ExecutionContext.IsFlowSuppressed()?default:ExecutionContext.SuppressFlow();
+                alarm=(timeProvider??TimeProvider.System).CreateTimer(_=>Inspect(),
+                    null,TelegramCommunityWorker.Legacy,Timeout.InfiniteTimeSpan);
+            }
+            writing++;
+            return new(this);
         }
     }
 
-    private async Task MaintenanceLoop(CancellationToken ct)
+    private void Inspect()
     {
-        var nextRetention=DateTimeOffset.MinValue;
-        while(!ct.IsCancellationRequested)
+        lock(gate)
         {
-            var settings=options.Value;
-            if(settings.CanDeliver)
+            if(writing>0 || checkDispatch)NotifyDispatch();
+            if(checkMaintenance)NotifyMaintenance();
+            if(writing>0)
+                alarm!.Change(TelegramCommunityWorker.Legacy,Timeout.InfiniteTimeSpan);
+            else
             {
-                try
+                alarm!.Dispose();
+                alarm=null;
+            }
+        }
+    }
+
+    internal void Reading(bool urgent)
+    {
+        lock(gate)
+        {
+            if(urgent)checkDispatch=false;
+            else checkMaintenance=false;
+        }
+    }
+
+    private readonly SemaphoreSlim signal = new(0,1);
+    private readonly SemaphoreSlim maintenance = new(0,1);
+    private static void Pulse(SemaphoreSlim target)
+    {
+        try { target.Release(); } catch(SemaphoreFullException) {}
+    }
+    public void Notify() { NotifyDispatch(); NotifyMaintenance(); }
+    public void NotifyMaintenance() => Pulse(maintenance);
+    internal void NotifyDispatch() => Pulse(signal);
+    public Task<bool> WaitAsync(CancellationToken ct) => signal.WaitAsync(TimeSpan.FromSeconds(15),ct);
+    internal async Task<bool> WaitAsync(bool urgent, TimeSpan delay, TimeProvider clock, CancellationToken ct)
+    {
+        using var timer = new CancellationTokenSource(delay,clock);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct,timer.Token);
+        try { await (urgent ? signal : maintenance).WaitAsync(linked.Token); return true; }
+        catch(OperationCanceledException) when(timer.IsCancellationRequested && !ct.IsCancellationRequested) { return false; }
+    }
+    internal Task<bool> WaitAsync(bool urgent, TimeSpan delay, CancellationToken ct)
+        => (urgent ? signal : maintenance).WaitAsync(delay,ct);
+}
+
+public sealed class TelegramCommunityWorker(IServiceScopeFactory scopes,IOptions<TelegramWebhookSettings> options,
+    ILogger<TelegramCommunityWorker> logger,TelegramOutboxWakeup wakeup,TimeProvider clock):BackgroundService
+{
+    internal static readonly TimeSpan Legacy = TimeSpan.FromSeconds(15);
+    internal static readonly TimeSpan Recovery = TimeSpan.FromMinutes(30);
+    // Only the urgent loop owns this hint. Eligibility is checked again under the session lock.
+    private bool resumePending;
+    private bool startingBatch=true;
+    private long maintenanceDue;
+    private DateTimeOffset nextRetention = DateTimeOffset.MinValue;
+
+    protected override Task ExecuteAsync(CancellationToken stoppingToken)
+        => Task.WhenAll(Loop(true, stoppingToken), Loop(false, stoppingToken));
+
+    private async Task Loop(bool urgent, CancellationToken ct)
+    {
+        bool signalled=false;
+        while (!ct.IsCancellationRequested)
+        {
+            if (!urgent) Interlocked.Exchange(ref maintenanceDue,0);
+            var delay = await CycleAsync(urgent, ct,signalled);
+            if (!urgent) Interlocked.Exchange(ref maintenanceDue,(clock.GetUtcNow()+delay).UtcTicks);
+            if (delay == TimeSpan.Zero) continue;
+            if (urgent || options.Value.PlanIdle)
+                signalled=await wakeup.WaitAsync(urgent, delay, clock, ct);
+            else
+                await Task.Delay(delay, clock, ct);
+        }
+    }
+
+    // One scoped pass. Never keep a connection, transaction or lock across the wait.
+    internal async Task<TimeSpan> CycleAsync(bool urgent, CancellationToken ct,bool signalled=false)
+    {
+        var settings = options.Value;
+        if (!settings.CanDeliver) return Legacy;
+        if(settings.EconomyIdle)wakeup.Reading(urgent);
+        var cycleStart = clock.GetTimestamp();
+        try
+        {
+            await using var scope = scopes.CreateAsyncScope();
+            var services = scope.ServiceProvider;
+            var db = services.GetRequiredService<TesseramentoDbContext>();
+            var hint = await TelegramCommunitySchema.CheckAsync(db,
+                urgent && settings.PlanIdle ? clock.GetUtcNow()+Legacy : null,ct);
+            if (!hint.Available) return Legacy;
+            if (urgent)
+            {
+                if (settings.PlanIdle)
                 {
-                    using var scope=scopes.CreateScope();
-                    var db=scope.ServiceProvider.GetRequiredService<TesseramentoDbContext>();
-                    if(await TelegramCommunitySchema.IsAvailableAsync(db,ct))
+                    if (hint.Maintenance && Interlocked.Read(ref maintenanceDue) > (clock.GetUtcNow()+Legacy).UtcTicks)
+                        wakeup.NotifyMaintenance();
+                    if (!hint.Work)
                     {
-                        var expired=await scope.ServiceProvider.GetRequiredService<TelegramExpiryService>().ExpireAsync(settings.CommunityChatId,settings.StaffChatId,25,ct);
-                        var reconciled=await scope.ServiceProvider.GetRequiredService<TelegramBookingSyncService>().ReconcileAsync(settings.CommunityChatId,settings.StaffChatId,25,ct);
-                        if(expired>0 || reconciled>0) wakeup.Notify();
-                        var privacy=scope.ServiceProvider.GetRequiredService<TelegramPrivacyService>();
-                        await privacy.PruneAsync(ct);
-                        if(DateTimeOffset.UtcNow>=nextRetention)
-                        {
-                            nextRetention=DateTimeOffset.UtcNow.AddHours(1);
-                            var removed=await privacy.PruneHistoryAsync(ct);
-                            logger.LogInformation("Telegram retention cycle: {Removed} historical rows removed.",removed);
-                        }
+                        resumePending=false;
+                        return settings.EconomyIdle ? TelegramIdlePlan.Grid(clock.GetUtcNow()) : Legacy;
                     }
                 }
-                catch(OperationCanceledException) when(ct.IsCancellationRequested){break;}
-                catch(Exception){logger.LogWarning("Telegram maintenance cycle failed; inspect database and configuration.");}
+                var pass = await services.GetRequiredService<TelegramOutboxService>()
+                    .DrainPassAsync(settings,10,ct,signalled || resumePending,
+                        !settings.PlanIdle && (startingBatch || signalled || resumePending));
+                startingBatch=pass.Count==10;
+                resumePending=pass.WakeAfter.HasValue;
+                if (pass.WakeAfter is { } remaining)
+                {
+                    if(remaining<=TimeSpan.Zero)return TimeSpan.Zero;
+                    // During a persisted global pause no item may bypass the deadline.
+                    // Signals still interrupt the wait and re-read the shared control row.
+                    var cap=settings.EconomyIdle ? TelegramIdlePlan.Grid(clock.GetUtcNow()) : Legacy;
+                    return remaining>=cap ? cap : TimeSpan.FromMilliseconds(Math.Ceiling(remaining.TotalMilliseconds));
+                }
+                if (pass.Count == 10) return TimeSpan.Zero;
+                if (!settings.PlanIdle) return Legacy;
+                return await TelegramIdlePlan.DispatchAsync(db, clock, ct, settings.EconomyIdle);
             }
-            await Task.Delay(TimeSpan.FromSeconds(15),ct);
+
+            var expired = await services.GetRequiredService<TelegramExpiryService>()
+                .ExpireAsync(settings.CommunityChatId,settings.StaffChatId,25,ct);
+            if (expired > 0) wakeup.NotifyDispatch();
+            var reconciled = await services.GetRequiredService<TelegramBookingSyncService>()
+                .ReconcileAsync(settings.CommunityChatId,settings.StaffChatId,25,ct,reduceWrites:settings.PlanIdle);
+            if (reconciled > 0) wakeup.NotifyDispatch();
+            var privacy = services.GetRequiredService<TelegramPrivacyService>();
+            await privacy.PruneAsync(ct);
+            if (clock.GetUtcNow() >= nextRetention)
+            {
+                var started = clock.GetUtcNow();
+                var removed = await privacy.TryPruneHistoryAsync(ct);
+                if (removed is null) return Legacy;
+                // Round down from the start, not the end of the scan. The first
+                // interval is 30–60 minutes, subsequent runs stay on the UTC grid.
+                nextRetention = settings.PlanIdle
+                    ? started.AddHours(1).AddTicks(-(started.UtcTicks % Recovery.Ticks))
+                    : clock.GetUtcNow().AddHours(1);
+                logger.LogInformation("Telegram retention cycle: {Removed} historical rows removed.",removed);
+            }
+            if (!settings.PlanIdle) return Legacy;
+            if (expired == 25) return TimeSpan.Zero;
+            return await TelegramIdlePlan.MaintenanceAsync(db, clock, nextRetention, ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (Exception)
+        {
+            logger.LogWarning("Telegram {Cycle} cycle failed; inspect database and configuration.",
+                urgent ? "dispatch" : "maintenance");
+            // An expiry/reconciliation commit may have succeeded before throwing.
+            if(!urgent && settings.EconomyIdle)wakeup.NotifyDispatch();
+            // Include the bounded handoff in the recovery budget. Avoid tight loops
+            // if the database itself has stopped answering.
+            if (urgent && (signalled || resumePending) && !settings.LegacyDeliveryTiming)
+                return TimeSpan.FromMilliseconds(Math.Max(1000,(Legacy-clock.GetElapsedTime(cycleStart)).TotalMilliseconds));
+            return Legacy;
         }
     }
 }

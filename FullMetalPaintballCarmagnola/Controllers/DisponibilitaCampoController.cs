@@ -19,10 +19,13 @@ namespace Full_Metal_Paintball_Carmagnola.Controllers
         private readonly TesseramentoDbContext _dbContext;
         private readonly PricingCatalogService _pricingCatalogService;
 
-        public DisponibilitaCampoController(TesseramentoDbContext dbContext, PricingCatalogService pricingCatalogService)
+        private readonly TelegramOutboxWakeup? _telegramWakeup;
+
+        public DisponibilitaCampoController(TesseramentoDbContext dbContext, PricingCatalogService pricingCatalogService, TelegramOutboxWakeup? telegramWakeup = null)
         {
             _dbContext = dbContext;
             _pricingCatalogService = pricingCatalogService;
+            _telegramWakeup = telegramWakeup;
         }
 
         public async Task<IActionResult> Index()
@@ -103,6 +106,7 @@ namespace Full_Metal_Paintball_Carmagnola.Controllers
             });
 
             await _dbContext.SaveChangesAsync();
+            _telegramWakeup?.NotifyMaintenance();
             TempData["CampoChiusuraMessage"] = "Chiusura campo salvata.";
             return RedirectToAction(nameof(Index));
         }
@@ -116,6 +120,7 @@ namespace Full_Metal_Paintball_Carmagnola.Controllers
             {
                 _dbContext.CampoChiusure.Remove(chiusura);
                 await _dbContext.SaveChangesAsync();
+                _telegramWakeup?.NotifyMaintenance();
                 TempData["CampoChiusuraMessage"] = "Chiusura campo rimossa.";
             }
 

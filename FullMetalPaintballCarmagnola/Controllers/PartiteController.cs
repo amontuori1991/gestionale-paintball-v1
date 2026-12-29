@@ -44,6 +44,8 @@ namespace Full_Metal_Paintball_Carmagnola.Controllers
             "1", "7"
         };
 
+        private readonly TelegramOutboxWakeup? _telegramWakeup;
+
         public PartiteController(
             TesseramentoDbContext dbContext,
             IConfiguration configuration,
@@ -53,7 +55,7 @@ namespace Full_Metal_Paintball_Carmagnola.Controllers
             PricingCatalogService pricingCatalogService,
             StaffRegistryService staffRegistryService,
             WeatherForecastService weatherForecastService,
-            PhotoAlbumService photoAlbumService)
+            PhotoAlbumService photoAlbumService, TelegramOutboxWakeup? telegramWakeup = null)
         {
             _dbContext = dbContext;
             _configuration = configuration;
@@ -61,6 +63,7 @@ namespace Full_Metal_Paintball_Carmagnola.Controllers
             _userManager = userManager;
             _env = env;
             _pricingCatalogService = pricingCatalogService;
+            _telegramWakeup = telegramWakeup;
             _staffRegistryService = staffRegistryService;
             _weatherForecastService = weatherForecastService;
             _photoAlbumService = photoAlbumService;
@@ -360,6 +363,7 @@ namespace Full_Metal_Paintball_Carmagnola.Controllers
             _dbContext.Add(partita);
             await _dbContext.SaveChangesAsync();
             await bookingTransaction.CommitAsync();
+            _telegramWakeup?.NotifyMaintenance();
             await bookingTransaction.DisposeAsync();
 
             string oraFormattata = $"{(int)partita.OraInizio.TotalHours:D2}:{partita.OraInizio.Minutes:D2}";
@@ -476,6 +480,7 @@ namespace Full_Metal_Paintball_Carmagnola.Controllers
             {
                 await _dbContext.SaveChangesAsync();
                 await bookingTransaction.CommitAsync();
+                _telegramWakeup?.NotifyMaintenance();
             }
             catch (DbUpdateConcurrencyException)
             {
@@ -591,6 +596,7 @@ namespace Full_Metal_Paintball_Carmagnola.Controllers
                 // soft-delete
                 partita.IsDeleted = true;
                 await _dbContext.SaveChangesAsync();
+                _telegramWakeup?.NotifyMaintenance();
 
                 string oraFormattata = $"{(int)partita.OraInizio.TotalHours:D2}:{partita.OraInizio.Minutes:D2}";
                 var subject = $"PARTITA CANCELLATA: {partita.Data:dd/MM/yyyy} - {oraFormattata}";

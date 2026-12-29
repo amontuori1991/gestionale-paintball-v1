@@ -27,6 +27,18 @@
             <div class="col-sm-4"><div class="card card-body"><strong>Notifiche non riuscite</strong><span>@Model.FailedNotifications</span></div></div>
         </div>
         <a asp-action="Users" class="btn btn-outline-primary mb-3"><i class="bi bi-person-lock"></i> Moderazione utenti</a>
+        @if(ViewData["ReviewsOnly"] is true)
+        {
+            var current=(int)ViewData["ReviewPage"]!;
+            <a asp-action="Index" class="btn btn-outline-secondary mb-3">Tutte le proposte</a>
+            <h2 class="h5">Revisioni aperte</h2>
+            @if(current>1){<a asp-action="Index" asp-route-reviewsOnly="true" asp-route-reviewPage="@(current-1)">Precedente</a>}
+            @if(ViewData["MoreReviews"] is true){<a asp-action="Index" asp-route-reviewsOnly="true" asp-route-reviewPage="@(current+1)">Successiva</a>}
+        }
+        else
+        {
+            <a asp-action="Index" asp-route-reviewsOnly="true" class="btn btn-outline-primary mb-3">Revisioni aperte</a>
+        }
         <p>Le prenotazioni si inseriscono esclusivamente nel gestionale dopo gli accordi con il referente. Il collegamento non crea nuove partite.</p>
         <div class="table-responsive">
             <table class="table table-striped align-middle">
@@ -44,7 +56,11 @@
                             @if(m.BookingId.HasValue)
                             {
                                 <a asp-controller="Partite" asp-action="Edit" asp-route-id="@m.BookingId">#@m.BookingId</a>
-                                @if(m.Status=="review")
+                                @if(m.Status=="review" && m.Start<=DateTimeOffset.UtcNow)
+                                {
+                                    <p class="small mb-0">Orario di inizio trascorso. Verifica la prenotazione collegata e segnala la contestazione al responsabile. Ripristino e annullamento della proposta non sono più disponibili.</p>
+                                }
+                                else if(m.Status=="review")
                                 {
                                     <form asp-action="Restore" method="post" class="mt-2">
                                         @Html.AntiForgeryToken()
