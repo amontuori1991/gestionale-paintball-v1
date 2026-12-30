@@ -1,8 +1,10 @@
+@inject Microsoft.Extensions.Configuration.IConfiguration WaConfig
 ﻿@using Full_Metal_Paintball_Carmagnola.Models
 
 @using System.Globalization
 
 @{
+    if (ViewData["BookingMessagesOnly"] is true) { BookingMessages(); return; }
     ViewData["Title"] = "Gestione Partite";
     var partiteFuture = ViewBag.PartiteFuture as List<Partita>;
     var partitePassate = ViewBag.PartitePassate as List<Partita>;
@@ -318,6 +320,11 @@
             <h1 class="large-title m-0">Gestione Partite</h1>
 
             <div class="partite-actions">
+@if (WaConfig["WA1:Enabled"]?.Equals("true", StringComparison.OrdinalIgnoreCase) == true)
+{
+    <a class="btn btn-outline-success mb-2" asp-controller="Comunicazioni" asp-action="Index">Centro comunicazioni</a>
+}
+
                 <a class="pbtn pbtn-green" href="@Url.Action("Create", "Partite")">
                     <i class="bi bi-plus-circle me-1"></i> Aggiungi Partita
                 </a>
@@ -534,7 +541,232 @@
 </div>
 
 
+@{
+    void BookingMessages()
+    {
+        <script>
+        window.bookingMessages = (() => {
+            const isEnglishBooking = (button) => (button.dataset.language || 'ITA').toUpperCase() === 'ENG';
+
+            const isBankTransfer = (button) =>
+                (button.dataset.paymentMethod || '').trim().toLowerCase() === 'bonifico bancario';
+
+            const buildBankTransferText = (button) => {
+                const ref = button.dataset.structured && button.dataset.referente ? ' · ' + button.dataset.referente : '';
+                @if (ViewData["BookingMessagesOnly"] is true && (ViewData["Money"] is not true || ViewData["Demo"] is true))
+                {
+                    <text>
+                    return isEnglishBooking(button)
+                        ? `[Demo IBAN / BIC / Account holder]\nAmount: ${button.dataset.caparraEn}\nPayment reference: caparra ${button.dataset.depositDateEn}${ref}\nPlease attach your payment receipt.`
+                        : `[Intestatario / IBAN / BIC di prova]\nImporto: ${button.dataset.caparra}\nCausale: caparra ${button.dataset.depositDate}${ref}\nAllega la ricevuta del bonifico.`;
+                    </text>
+                }
+                else
+                {
+                    <text>
+                if (isEnglishBooking(button)) {
+                    return [
+                        'Paintball IBAN',
+                        'IT82Q0883330262000160100706',
+                        '',
+                        'BIC/SWIFT',
+                        'CCRT IT 2T CSS',
+                        '',
+                        'Account holder: ASSOCIAZIONE FULL METAL PAINTBALL CARMAGNOLA',
+                        '',
+                        `Amount: ${button.dataset.caparraEn}`,
+                        '',
+                        `Payment reference: caparra ${button.dataset.depositDateEn}${ref}`,
+                        '',
+                        'Please attach the payment receipt here once you have made the transfer. Your booking will be confirmed upon receipt of payment.',
+                        ...(button.dataset.structured ? [] : ['Thank you'])
+                    ].join('\n');
+                }
+
+                return [
+                'Iban paintball',
+                'IT82Q0883330262000160100706',
+                '',
+                'BIC/SWIFT',
+                'CCRT IT 2T CSS',
+                '',
+                'Intestato a: ASSOCIAZIONE FULL METAL PAINTBALL CARMAGNOLA',
+                '',
+                `Importo: ${button.dataset.caparra}`,
+                '',
+                `Causale: caparra ${button.dataset.depositDate}${ref}`,
+                '',
+                'Mi alleghi qui la ricevuta del pagamento appena eseguita. La prenotazione verrà confermata alla ricezione del pagamento.',
+                ...(button.dataset.structured ? [] : ['Grazie'])
+                ].join('\n');
+                    </text>
+                }
+            };
+
+            const buildReminderText = (button) => {
+                const referente = button.dataset.referente || 'ciao';
+                if (isEnglishBooking(button)) {
+                    return [
+                        `Hi ${referente}, this is a reminder for your paintball booking on ${button.dataset.date} at ${button.dataset.time}.`,
+                        '',
+                        'Please arrive at the field at least 15/20 minutes before the booked time.',
+                        `Expected participants: ${button.dataset.participants}. Duration: ${button.dataset.duration} hours.`,
+                        '',
+                        'The field is outdoors and a changing room is available, but there are no showers.',
+                        'Final payment can be made in cash or with Satispay.',
+                        '',
+                        'See you soon!'
+                    ].join('\n');
+                }
+
+                return [
+                    `Ciao ${referente}, ti ricordiamo la prenotazione paintball del ${button.dataset.date} alle ${button.dataset.time}.`,
+                    '',
+                    'È richiesto l’arrivo al campo almeno 15/20 minuti prima dell’orario prenotato.',
+                    `Partecipanti indicativi: ${button.dataset.participants}. Durata: ${button.dataset.duration} ore.`,
+                    '',
+                    'Il campo è all’aperto ed è disponibile uno spogliatoio, ma non sono presenti docce.',
+                    'Pagamento finale in contanti o Satispay.',
+                    '',
+                    'A presto!'
+                ].join('\n');
+            };
+
+            const buildTesseramentoText = (button) => {
+                if (isEnglishBooking(button)) {
+                    return [
+                        `Hi ${button.dataset.referente || ''},`,
+                        'we are sending you the membership form link for the match:',
+                        button.dataset.tesseramentoUrl || '',
+                        '',
+                        'All participants must complete it within 3 hours before arriving at the field.',
+                        'Thank you!'
+                    ].join('\n').trim();
+                }
+
+                return [
+                    `Ciao ${button.dataset.referente || ''},`,
+                    'ti inviamo il link per compilare il tesseramento della partita:',
+                    button.dataset.tesseramentoUrl || '',
+                    '',
+                    'Da far compilare ai partecipanti entro 3 ore dall’arrivo al campo.',
+                    'Grazie!'
+                ].join('\n').trim();
+            };
+
+            const buildTesseramentoReminderText = (button) => {
+                const registered = Number.parseInt(button.dataset.registered || '0', 10) || 0;
+                const participants = Number.parseInt(button.dataset.participants || '0', 10) || 0;
+                const referente = button.dataset.referente || '';
+                const saluto = referente ? `Ciao ${referente},` : 'Ciao!';
+                const rawNames = (button.dataset.membersNames || '').trim();
+                const names = rawNames
+                    ? rawNames.split(/\r?\n/).map(name => name.trim()).filter(Boolean)
+                    : [];
+                const namesBlock = names.length
+                    ? names.map(name => `- ${name}`).join('\n')
+                    : '- Nessun tesseramento ricevuto al momento';
+
+                if (isEnglishBooking(button)) {
+                    const greeting = referente ? `Hi ${referente},` : 'Hi!';
+                    const englishNamesBlock = names.length
+                        ? names.map(name => `- ${name}`).join('\n')
+                        : '- No membership forms received yet';
+
+                    if (registered <= 0) {
+                        return [
+                            greeting,
+                            `at the moment no membership form has been completed for the match on ${button.dataset.date} at ${button.dataset.time}.`,
+                            '',
+                            'No participant is currently registered, so please proceed with completing the membership forms.',
+                            `Expected participants: ${participants}.`,
+                            `Membership link: ${button.dataset.tesseramentoUrl || ''}`,
+                            '',
+                            'Thank you!',
+                            'Have a good day'
+                        ].join('\n').trim();
+                    }
+
+                    return [
+                        greeting,
+                        `currently the received membership forms are ${registered} out of ${participants}.`,
+                        '',
+                        ...(button.dataset.privateList ? [] : ['The registered names are:', englishNamesBlock]),
+                        '',
+                        'Please ask the missing participants to complete the form.',
+                        `Membership link: ${button.dataset.tesseramentoUrl || ''}`,
+                        '',
+                        'Thank you!',
+                        'Have a good day'
+                    ].join('\n').trim();
+                }
+
+                if (registered <= 0) {
+                    return [
+                        saluto,
+                        `al momento non risulta compilato alcun tesseramento per la partita del ${button.dataset.date} alle ${button.dataset.time}.`,
+                        '',
+                        'Nessun partecipante risulta iscritto, quindi ti chiediamo di procedere con la compilazione dei tesseramenti.',
+                        `Partecipanti previsti: ${participants}.`,
+                        `Link tesseramento: ${button.dataset.tesseramentoUrl || ''}`,
+                        '',
+                        'Grazie!',
+                        'Buona giornata'
+                    ].join('\n').trim();
+                }
+
+                return [
+                    saluto,
+                    `ti informo che attualmente i tesseramenti ricevuti sono ${registered} su ${participants}.`,
+                    '',
+                    ...(button.dataset.privateList ? [] : ['I nominativi registrati risultano i seguenti:', namesBlock]),
+                    '',
+                    'Ti chiedo gentilmente di far tesserare i mancanti.',
+                    `Link tesseramento: ${button.dataset.tesseramentoUrl || ''}`,
+                    '',
+                    'Grazie!',
+                    'Buona giornata'
+                ].join('\n').trim();
+            };
+
+            const buildShortSummaryText = (button) => {
+                if (isEnglishBooking(button)) {
+                    return [
+                        `Hi ${button.dataset.referente || ''}, quick summary of your booking:`,
+                        '',
+                        `Date: ${button.dataset.date}`,
+                        `Time: ${button.dataset.time}`,
+                        `Duration: ${button.dataset.duration} hours`,
+                        `Participants: ${button.dataset.participants}`,
+                        `Type: ${button.dataset.type}`,
+                        `Deposit: ${button.dataset.caparra}`,
+                        '',
+                        `Membership link: ${button.dataset.tesseramentoUrl || ''}`
+                    ].join('\n').trim();
+                }
+
+                return [
+                    `Ciao ${button.dataset.referente || ''}, riepilogo rapido della prenotazione:`,
+                    '',
+                    `Data: ${button.dataset.date}`,
+                    `Ora: ${button.dataset.time}`,
+                    `Durata: ${button.dataset.duration} ore`,
+                    `Partecipanti: ${button.dataset.participants}`,
+                    `Tipologia: ${button.dataset.type}`,
+                    `Caparra: ${button.dataset.caparra}`,
+                    '',
+                    `Link tesseramento: ${button.dataset.tesseramentoUrl || ''}`
+                ].join('\n').trim();
+            };
+
+            return {isBankTransfer, buildBankTransferText, buildReminderText, buildShortSummaryText, buildTesseramentoText, buildTesseramentoReminderText,
+                url: (number,text) => 'https://wa.me/' + number + (text ? '?text=' + encodeURIComponent(text) : '')};
+        })();
+        </script>
+    }
+}
 @section Scripts {
+    @{ BookingMessages(); }
     @Html.AntiForgeryToken()
     <script>
         function showRiferimento(rif) {
@@ -674,6 +906,7 @@
                 });
             });
 
+            const {isBankTransfer, buildBankTransferText, buildReminderText, buildShortSummaryText, buildTesseramentoText, buildTesseramentoReminderText} = window.bookingMessages;
             const htmlToPlainText = (html) => {
                 const temp = document.createElement('div');
                 temp.innerHTML = html || '';
@@ -694,17 +927,14 @@
             };
 
             const partiteIndexUrl = '@Url.Action("Index", "Partite")';
-            const isEnglishBooking = (button) => (button.dataset.language || 'ITA').toUpperCase() === 'ENG';
-
             const openWhatsapp = (number, text) => {
                 if (!number) {
                     fmpNotify('Numero WhatsApp non disponibile per questa prenotazione.', 'error');
                     return;
                 }
 
-                const baseUrl = `https://wa.me/${number}`;
                 const safeText = normalizeWhatsappText(text);
-                const url = safeText ? `${baseUrl}?text=${encodeURIComponent(safeText)}` : baseUrl;
+                const url = window.bookingMessages.url(number, safeText);
                 const whatsappWindow = window.open(url, '_blank');
 
                 if (whatsappWindow) {
@@ -724,205 +954,6 @@
                         window.focus();
                     }
                 }, 300);
-            };
-
-            const isBankTransfer = (button) =>
-                (button.dataset.paymentMethod || '').trim().toLowerCase() === 'bonifico bancario';
-
-            const buildBankTransferText = (button) => {
-                if (isEnglishBooking(button)) {
-                    return [
-                        'Paintball IBAN',
-                        'IT82Q0883330262000160100706',
-                        '',
-                        'BIC/SWIFT',
-                        'CCRT IT 2T CSS',
-                        '',
-                        'Account holder: ASSOCIAZIONE FULL METAL PAINTBALL CARMAGNOLA',
-                        '',
-                        `Amount: ${button.dataset.caparraEn}`,
-                        '',
-                        `Payment reference: caparra ${button.dataset.depositDateEn}`,
-                        '',
-                        'Please attach the payment receipt here once you have made the transfer. Your booking will be confirmed upon receipt of payment.',
-                        'Thank you'
-                    ].join('\n');
-                }
-
-                return [
-                'Iban paintball',
-                'IT82Q0883330262000160100706',
-                '',
-                'BIC/SWIFT',
-                'CCRT IT 2T CSS',
-                '',
-                'Intestato a: ASSOCIAZIONE FULL METAL PAINTBALL CARMAGNOLA',
-                '',
-                `Importo: ${button.dataset.caparra}`,
-                '',
-                `Causale: caparra ${button.dataset.depositDate}`,
-                '',
-                'Mi alleghi qui la ricevuta del pagamento appena eseguita. La prenotazione verrà confermata alla ricezione del pagamento.',
-                'Grazie'
-                ].join('\n');
-            };
-
-            const buildReminderText = (button) => {
-                const referente = button.dataset.referente || 'ciao';
-                if (isEnglishBooking(button)) {
-                    return [
-                        `Hi ${referente}, this is a reminder for your paintball booking on ${button.dataset.date} at ${button.dataset.time}.`,
-                        '',
-                        'Please arrive at the field at least 15/20 minutes before the booked time.',
-                        `Expected participants: ${button.dataset.participants}. Duration: ${button.dataset.duration} hours.`,
-                        '',
-                        'The field is outdoors and a changing room is available, but there are no showers.',
-                        'Final payment can be made in cash or with Satispay.',
-                        '',
-                        'See you soon!'
-                    ].join('\n');
-                }
-
-                return [
-                    `Ciao ${referente}, ti ricordiamo la prenotazione paintball del ${button.dataset.date} alle ${button.dataset.time}.`,
-                    '',
-                    'È richiesto l’arrivo al campo almeno 15/20 minuti prima dell’orario prenotato.',
-                    `Partecipanti indicativi: ${button.dataset.participants}. Durata: ${button.dataset.duration} ore.`,
-                    '',
-                    'Il campo è all’aperto ed è disponibile uno spogliatoio, ma non sono presenti docce.',
-                    'Pagamento finale in contanti o Satispay.',
-                    '',
-                    'A presto!'
-                ].join('\n');
-            };
-
-            const buildTesseramentoText = (button) => {
-                if (isEnglishBooking(button)) {
-                    return [
-                        `Hi ${button.dataset.referente || ''},`,
-                        'we are sending you the membership form link for the match:',
-                        button.dataset.tesseramentoUrl || '',
-                        '',
-                        'All participants must complete it within 3 hours before arriving at the field.',
-                        'Thank you!'
-                    ].join('\n').trim();
-                }
-
-                return [
-                    `Ciao ${button.dataset.referente || ''},`,
-                    'ti inviamo il link per compilare il tesseramento della partita:',
-                    button.dataset.tesseramentoUrl || '',
-                    '',
-                    'Da far compilare ai partecipanti entro 3 ore dall’arrivo al campo.',
-                    'Grazie!'
-                ].join('\n').trim();
-            };
-
-            const buildTesseramentoReminderText = (button) => {
-                const registered = Number.parseInt(button.dataset.registered || '0', 10) || 0;
-                const participants = Number.parseInt(button.dataset.participants || '0', 10) || 0;
-                const referente = button.dataset.referente || '';
-                const saluto = referente ? `Ciao ${referente},` : 'Ciao!';
-                const rawNames = (button.dataset.membersNames || '').trim();
-                const names = rawNames
-                    ? rawNames.split(/\r?\n/).map(name => name.trim()).filter(Boolean)
-                    : [];
-                const namesBlock = names.length
-                    ? names.map(name => `- ${name}`).join('\n')
-                    : '- Nessun tesseramento ricevuto al momento';
-
-                if (isEnglishBooking(button)) {
-                    const greeting = referente ? `Hi ${referente},` : 'Hi!';
-                    const englishNamesBlock = names.length
-                        ? names.map(name => `- ${name}`).join('\n')
-                        : '- No membership forms received yet';
-
-                    if (registered <= 0) {
-                        return [
-                            greeting,
-                            `at the moment no membership form has been completed for the match on ${button.dataset.date} at ${button.dataset.time}.`,
-                            '',
-                            'No participant is currently registered, so please proceed with completing the membership forms.',
-                            `Expected participants: ${participants}.`,
-                            `Membership link: ${button.dataset.tesseramentoUrl || ''}`,
-                            '',
-                            'Thank you!',
-                            'Have a good day'
-                        ].join('\n').trim();
-                    }
-
-                    return [
-                        greeting,
-                        `currently the received membership forms are ${registered} out of ${participants}.`,
-                        '',
-                        'The registered names are:',
-                        englishNamesBlock,
-                        '',
-                        'Please ask the missing participants to complete the form.',
-                        `Membership link: ${button.dataset.tesseramentoUrl || ''}`,
-                        '',
-                        'Thank you!',
-                        'Have a good day'
-                    ].join('\n').trim();
-                }
-
-                if (registered <= 0) {
-                    return [
-                        saluto,
-                        `al momento non risulta compilato alcun tesseramento per la partita del ${button.dataset.date} alle ${button.dataset.time}.`,
-                        '',
-                        'Nessun partecipante risulta iscritto, quindi ti chiediamo di procedere con la compilazione dei tesseramenti.',
-                        `Partecipanti previsti: ${participants}.`,
-                        `Link tesseramento: ${button.dataset.tesseramentoUrl || ''}`,
-                        '',
-                        'Grazie!',
-                        'Buona giornata'
-                    ].join('\n').trim();
-                }
-
-                return [
-                    saluto,
-                    `ti informo che attualmente i tesseramenti ricevuti sono ${registered} su ${participants}.`,
-                    '',
-                    'I nominativi registrati risultano i seguenti:',
-                    namesBlock,
-                    '',
-                    'Ti chiedo gentilmente di far tesserare i mancanti.',
-                    `Link tesseramento: ${button.dataset.tesseramentoUrl || ''}`,
-                    '',
-                    'Grazie!',
-                    'Buona giornata'
-                ].join('\n').trim();
-            };
-
-            const buildShortSummaryText = (button) => {
-                if (isEnglishBooking(button)) {
-                    return [
-                        `Hi ${button.dataset.referente || ''}, quick summary of your booking:`,
-                        '',
-                        `Date: ${button.dataset.date}`,
-                        `Time: ${button.dataset.time}`,
-                        `Duration: ${button.dataset.duration} hours`,
-                        `Participants: ${button.dataset.participants}`,
-                        `Type: ${button.dataset.type}`,
-                        `Deposit: ${button.dataset.caparra}`,
-                        '',
-                        `Membership link: ${button.dataset.tesseramentoUrl || ''}`
-                    ].join('\n').trim();
-                }
-
-                return [
-                    `Ciao ${button.dataset.referente || ''}, riepilogo rapido della prenotazione:`,
-                    '',
-                    `Data: ${button.dataset.date}`,
-                    `Ora: ${button.dataset.time}`,
-                    `Durata: ${button.dataset.duration} ore`,
-                    `Partecipanti: ${button.dataset.participants}`,
-                    `Tipologia: ${button.dataset.type}`,
-                    `Caparra: ${button.dataset.caparra}`,
-                    '',
-                    `Link tesseramento: ${button.dataset.tesseramentoUrl || ''}`
-                ].join('\n').trim();
             };
 
             $(document).on('click', '.btn-whatsapp-actions', async function () {

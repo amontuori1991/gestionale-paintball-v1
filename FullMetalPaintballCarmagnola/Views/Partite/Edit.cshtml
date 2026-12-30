@@ -4,6 +4,11 @@
     ViewData["Title"] = "Modifica Partita";
     bool IsDurationSelected(double expected) => Math.Abs(Model.Durata - expected) < 0.01;
 }
+@inject Microsoft.Extensions.Configuration.IConfiguration WaConfig
+@if (WaConfig["WA1:Enabled"]?.Equals("true", StringComparison.OrdinalIgnoreCase) == true)
+{
+    <a class="btn btn-outline-success mb-2" asp-controller="Comunicazioni" asp-action="Index" asp-route-id="@Model.Id">Centro comunicazioni</a>
+}
 <h2>Modifica Partita</h2>
 
 <form asp-action="Edit" method="post" id="form-edit-partita" data-loading-message="Salvataggio modifiche, attendere...">

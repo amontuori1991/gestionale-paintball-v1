@@ -1,0 +1,59 @@
+@{
+    Layout = null;
+    ViewData["BookingMessagesOnly"]=true;
+}
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<title>Centro comunicazioni · Full Metal Paintball</title>
+<link rel="stylesheet" href="~/css/wa1.css" asp-append-version="true">
+</head>
+<body data-demo="@ViewData["Demo"]" data-game="@ViewData["Game"]" data-money="@ViewData["Money"]" data-media="@ViewData["Media"]">
+<header><div class="wrap bar">
+    <a href="/Partite" class="back">‹ Partite</a><strong>FULL METAL <span>PAINTBALL</span></strong>
+    @if(User.IsInRole("Admin")){<button id="models">Modelli</button>}
+</div></header>
+<main class="wrap">
+    @Html.AntiForgeryToken()
+    @if (ViewData["Demo"] is true)
+    {
+        <p class="demo">Demo privata · Solo dati e link di prova. Aperture esterne bloccate.</p>
+    }
+    <div class="title"><div><small>WHATSAPP BUSINESS</small><h1>Centro comunicazioni</h1></div>
+        <button id="refresh" aria-label="Aggiorna attività">↻ Aggiorna</button></div>
+    <div id="counts"></div>
+    <form id="filters">
+        <label>Cerca<input name="search" autocomplete="off" type="search" maxlength="80" placeholder="Referente o telefono"></label>
+        <label>Data partita<input name="day" type="date"></label>
+        <label>Tipo<select name="kind"></select></label>
+        <label>Stato<select name="state">
+            <option value="open">Da fare</option><option value="urgent">Urgenti</option><option value="today">Oggi</option>
+            <option value="later">Rinviate</option><option value="sent">Inviate</option><option value="ignored">Ignorate</option>
+            <option value="all">Tutte le partite</option>
+        </select></label>
+        <button class="primary">Applica</button><button type="button" id="reset">Azzera</button>
+    </form>
+    <div class="bar"><p id="scope"></p><button id="rain" hidden>Maltempo</button></div>
+    <label id="selectDay" hidden><input type="checkbox" id="pickAll"> Seleziona tutte le partite idonee della giornata · una bozza alla volta</label>
+    <div role="status" id="feedback"></div>
+    <section id="rows" aria-label="Partite"></section>
+    <nav id="pages"></nav>
+    <p>Orari di Roma · La chat si apre senza invio. Conferma l’esito solo dopo aver scritto dal profilo Business.</p>
+</main>
+<dialog id="panel" aria-labelledby="heading">
+    <div class="bar top"><h2 id="heading"></h2><button id="exit" aria-label="Chiudi">✕</button></div>
+    <div id="details"></div><p role="alert" id="error"></p>
+</dialog>
+<dialog id="decision" aria-labelledby="decisionHeading" aria-describedby="reason">
+    <form method="dialog">
+        <div class="bar top"><h2 id="decisionHeading">Conferma</h2><button aria-label="Chiudi e mantieni" value="cancel">✕</button></div>
+        <p id="reason"></p>
+        <div class="tools"><button id="keep" value="cancel" autofocus>Mantieni bozza</button><button class="primary" value="ok" id="accept">Rigenera</button></div>
+    </form>
+</dialog>
+<partial name="~/Views/Partite/Index.cshtml" />
+<script src="~/js/wa1.js" asp-append-version="true"></script>
+</body></html>

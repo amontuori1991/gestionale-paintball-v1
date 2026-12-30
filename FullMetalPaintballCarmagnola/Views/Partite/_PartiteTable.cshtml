@@ -1,3 +1,4 @@
+@inject Microsoft.Extensions.Configuration.IConfiguration WaConfig
 ﻿@using System.Globalization
 @using Full_Metal_Paintball_Carmagnola.Models
 @using Full_Metal_Paintball_Carmagnola.Helpers
@@ -200,6 +201,10 @@
                             var whatsappUrl = WhatsappUrl(partita);
                             var whatsappNumber = WhatsappNumber(partita);
                         }
+                        @if (WaConfig["WA1:Enabled"]?.Equals("true", StringComparison.OrdinalIgnoreCase) == true)
+                        {
+                            <a class="btn btn-sm btn-outline-success" asp-controller="Comunicazioni" asp-action="Index" asp-route-id="@partita.Id">Comunicazioni</a>
+                        }
                         @if (!string.IsNullOrWhiteSpace(whatsappUrl))
                         {
                             <button type="button"
@@ -398,6 +403,10 @@
             @{
                 var whatsappMobileUrl = WhatsappUrl(partita);
                 var whatsappMobileNumber = WhatsappNumber(partita);
+            }
+            @if (WaConfig["WA1:Enabled"]?.Equals("true", StringComparison.OrdinalIgnoreCase) == true)
+            {
+                <a class="btn btn-sm btn-outline-success" asp-controller="Comunicazioni" asp-action="Index" asp-route-id="@partita.Id">Comunicazioni</a>
             }
             @if (!string.IsNullOrWhiteSpace(whatsappMobileUrl))
             {

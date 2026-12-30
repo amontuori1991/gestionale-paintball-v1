@@ -15,15 +15,16 @@ public sealed class FotoController(TesseramentoDbContext db, PhotoAlbumService a
     ILogger<FotoController> logger) : Controller
 {
     private static readonly SemaphoreSlim ZipGate = new(1, 1);
+    public const string ReviewUrl = "https://g.page/r/CSY7ElrZDaxMEBM/review";
     public static string ReviewMessage(bool english) => english
-        ? "Your opinion means a lot to us and helps us improve! If you would like to tell us about your experience, please leave a review:\nhttps://g.page/r/CSY7ElrZDaxMEBM/review\nThank you for your time!"
-        : "Il tuo parere per noi conta molto e ci aiuta a crescere! Se ti va di raccontare la tua esperienza al campo, ci farebbe piacere ricevere una recensione:\nhttps://g.page/r/CSY7ElrZDaxMEBM/review\nGrazie per il tempo che vorrai dedicarci!";
+        ? "Your opinion means a lot to us and helps us improve! If you would like to tell us about your experience, please leave a review:\n" + ReviewUrl + "\nThank you for your time!"
+        : "Il tuo parere per noi conta molto e ci aiuta a crescere! Se ti va di raccontare la tua esperienza al campo, ci farebbe piacere ricevere una recensione:\n" + ReviewUrl + "\nGrazie per il tempo che vorrai dedicarci!";
 
     [HttpGet]
-    public async Task<IActionResult> Recensione(int id, CancellationToken ct)
+    public async Task<IActionResult> Recensione(int id, CancellationToken ct, string? lingua = null)
     {
         var game = await db.Partite.AsNoTracking().FirstOrDefaultAsync(p => p.Id == id && !p.IsDeleted, ct);
-        return game == null ? NotFound() : Ok(new { message = ReviewMessage(string.Equals(game.Nazionalita, "ENG", StringComparison.OrdinalIgnoreCase)) });
+        return game == null ? NotFound() : Ok(new { message = ReviewMessage(string.Equals(lingua ?? game.Nazionalita, "ENG", StringComparison.OrdinalIgnoreCase)) });
     }
 
     [AllowAnonymous]
@@ -107,12 +108,16 @@ public sealed class FotoController(TesseramentoDbContext db, PhotoAlbumService a
     }
 
     [HttpGet]
-    public async Task<IActionResult> Messaggio(int id, CancellationToken ct)
+    public async Task<IActionResult> Messaggio(int id, CancellationToken ct, string? lingua = null, bool anteprima = false)
     {
         var game = await db.Partite.AsNoTracking().FirstOrDefaultAsync(p => p.Id == id && !p.IsDeleted, ct);
         if (game == null) return NotFound();
-        var album = await albums.GetOrCreate(id, ct);
-        return Ok(new { message = PhotoMessage(game, PhotoAlbumService.PublicUrl(Request, album.Token)) });
+        var album = anteprima ? await db.PhotoAlbums.AsNoTracking().SingleOrDefaultAsync(a => a.PartitaId == id, ct)
+            : await albums.GetOrCreate(id, ct);
+        if (album == null || (anteprima && !(await storage.List(album.Token, ct)).Any(p => p.IsAvailable(DateTimeOffset.UtcNow))))
+            return NotFound();
+        if (lingua is "ITA" or "ENG") game.Nazionalita = lingua;
+        return Ok(new { message = PhotoMessage(game, anteprima ? WaLinks.Album(Request, album.Token) : PhotoAlbumService.PublicUrl(Request, album.Token)) });
     }
 
     private static string PhotoMessage(Partita game, string url) => (

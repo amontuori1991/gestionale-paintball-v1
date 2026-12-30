@@ -7,6 +7,7 @@
 @inject UserManager<ApplicationUser> LayoutUserManager
 @inject TesseramentoDbContext LayoutDb
 
+@inject Microsoft.Extensions.Configuration.IConfiguration WaConfig
 <html lang="it">
 
 <head>
@@ -337,7 +338,11 @@
 										<i class="bi bi-house-door"></i>
 										<span>Dashboard</span>
 									</a>
-									@foreach (var feature in navFeatures.Where(navLinks.ContainsKey))
+									@if (WaConfig["WA1:Enabled"]?.Equals("true", StringComparison.OrdinalIgnoreCase) == true && navFeatures.Contains("Prenotazioni"))
+                                    {
+                                        <a class="fmp-radial-item" asp-controller="Comunicazioni" asp-action="Index"><i class="bi bi-chat-dots"></i><span>Comunicazioni</span></a>
+                                    }
+                                    @foreach (var feature in navFeatures.Where(navLinks.ContainsKey))
 									{
 										var link = navLinks[feature];
 										var isFeatureActive = link.Controllers.Contains(currentController ?? string.Empty, StringComparer.OrdinalIgnoreCase)

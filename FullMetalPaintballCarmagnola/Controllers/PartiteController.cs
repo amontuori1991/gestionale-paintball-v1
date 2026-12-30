@@ -144,6 +144,8 @@ namespace Full_Metal_Paintball_Carmagnola.Controllers
                 : NonDigitRegex.Replace(numeroCompatto, string.Empty);
         }
 
+        internal static bool IsKnownPrefix(string code) => KnownPhonePrefixes.Contains(code);
+
         private static bool TrySplitInternationalPhone(string digits, out string prefix, out string number)
         {
             prefix = string.Empty;
@@ -988,14 +990,14 @@ namespace Full_Metal_Paintball_Carmagnola.Controllers
         }
 
         [HttpGet]
-        public async Task<IActionResult> GeneraMessaggioPrenotazione(int id)
+        public async Task<IActionResult> GeneraMessaggioPrenotazione(int id, string? lingua = null, bool anteprima = false)
         {
-            var partita = _dbContext.Partite.FirstOrDefault(p => p.Id == id);
+            var partita = _dbContext.Partite.AsNoTracking().FirstOrDefault(p => p.Id == id && (!anteprima || !p.IsDeleted));
             if (partita == null)
                 return Json(new { success = false, messaggio = "Partita non trovata." });
 
             string tipo = partita.Tipo?.ToLowerInvariant() ?? "adulti";
-            var catalog = await _pricingCatalogService.GetCatalogAsync();
+            var catalog = anteprima ? await _pricingCatalogService.GetReadOnlyCatalogAsync() : await _pricingCatalogService.GetCatalogAsync();
             var listinoId = catalog.Listini.Any(l => l.Id == partita.Listino) ? partita.Listino : catalog.CurrentListinoId;
 
             string prezzo, colpi, extraCaccia, extraCacciaWhatsapp, infoTesseramento, infoTesseramentoWhatsapp;
@@ -1072,11 +1074,13 @@ namespace Full_Metal_Paintball_Carmagnola.Controllers
                 });
             }
 
-            string baseUrl = $"{Request.Scheme}://{Request.Host}";
+            string baseUrl = anteprima ? WaLinks.Origin(Request) : $"{Request.Scheme}://{Request.Host}";
             string linkTesseramento = $"{baseUrl}/Tesseramento?partitaId={partita.Id}";
             string linkTesseratiPubblico = $"{baseUrl}/Partite/VisualizzaTesseratiPubblico/{partita.Id}";
-            var album = await _photoAlbumService.GetOrCreate(partita.Id, HttpContext.RequestAborted);
-            var linkFoto = PhotoAlbumService.PublicUrl(Request, album.Token);
+            var album = anteprima
+                ? await _dbContext.PhotoAlbums.AsNoTracking().SingleOrDefaultAsync(a => a.PartitaId == id)
+                : await _photoAlbumService.GetOrCreate(partita.Id, HttpContext.RequestAborted);
+            var linkFoto = album == null ? "" : anteprima ? WaLinks.Album(Request, album.Token) : PhotoAlbumService.PublicUrl(Request, album.Token);
             var linkFotoHtml = HtmlEncoder.Default.Encode(linkFoto);
             var supplementoMinimoPartecipanti = "";
             var supplementoMinimoPartecipantiWhatsapp = "";
@@ -1090,7 +1094,7 @@ namespace Full_Metal_Paintball_Carmagnola.Controllers
                 supplementoMinimoPartecipantiWhatsapp = $"Il gruppo minimo richiesto è di 8 persone. Essendo in {partita.NumeroPartecipanti}, occorre coprire anche la quota gioco delle {personeMancanti} persone mancanti, escluso il tesseramento da 5€. Supplemento indicativo: {differenzaATesta:0.00}€ a testa.";
             }
 
-            if (NormalizeNazionalita(partita.Nazionalita) == "ENG")
+            if (NormalizeNazionalita(lingua ?? partita.Nazionalita) == "ENG")
             {
                 var typeLabelEn = $"{(partita.Torneo ? "Tournament + " : "")}{(partita.Tipo?.Equals("kids", StringComparison.OrdinalIgnoreCase) == true ? "KIDS" : "Adults")}";
                 var shotsEn = string.Equals(colpi, "Illimitati", StringComparison.OrdinalIgnoreCase) ? "Unlimited" : colpi;
@@ -1131,7 +1135,7 @@ Hi! Here is the summary of your booking:<br><br>
 You can view the registered participants in real time here:<br>
 🔎 <a href='{linkTesseratiPubblico}' target='_blank'>{linkTesseratiPubblico}</a><br><br>";
 
-                messaggioEn += $"Photo album: <a href='{linkFotoHtml}' target='_blank'>{linkFotoHtml}</a><br>Photos will appear after upload and remain available for 7 days from upload. Share this link only with your group.<br><br>";
+                if (album != null) messaggioEn += $"Photo album: <a href='{linkFotoHtml}' target='_blank'>{linkFotoHtml}</a><br>Photos will appear after upload and remain available for 7 days from upload. Share this link only with your group.<br><br>";
 
                 if (!string.Equals(shotsEn, "Unlimited", StringComparison.OrdinalIgnoreCase))
                     messaggioEn += "Extra paintballs can be purchased at the field.<br><br>";
@@ -1158,7 +1162,7 @@ We look forward to seeing you! 🎯";
                     $"Date: {partita.Data:dd/MM/yyyy}",
                     $"Time: {partita.OraInizio.ToString(@"hh\:mm")}",
                     $"Type: {typeLabelEn}",
-                    $"Duration: {partita.Durata} hours",
+                    anteprima ? $"Duration: {WaRules.Duration(partita.Durata, true)}" : $"Duration: {partita.Durata} hours",
                     $"Contact person: {GetNomeReferente(partita)}",
                     $"Participants: {partita.NumeroPartecipanti}",
                     $"Deposit: {partita.Caparra:0.00}€",
@@ -1177,14 +1181,14 @@ We look forward to seeing you! 🎯";
                     messaggioWhatsappEnLines.Add(extraRabbitEn);
 
                 messaggioWhatsappEnLines.Add("");
-                messaggioWhatsappEnLines.Add($"Membership link: {linkTesseramento}");
+                messaggioWhatsappEnLines.Add(anteprima ? $"Membership link:\n{linkTesseramento}" : $"Membership link: {linkTesseramento}");
                 messaggioWhatsappEnLines.Add(membershipInfoEn);
                 messaggioWhatsappEnLines.Add("");
                 messaggioWhatsappEnLines.Add("You can view the registered participants in real time here:");
                 messaggioWhatsappEnLines.Add(linkTesseratiPubblico);
                 messaggioWhatsappEnLines.Add("");
-                messaggioWhatsappEnLines.Add($"Photo album: {linkFoto}");
-                messaggioWhatsappEnLines.Add("Photos will appear after upload and remain available for 7 days from upload. Share this link only with your group.");
+                if (album != null) messaggioWhatsappEnLines.Add(anteprima ? $"Photo album:\n{linkFoto}" : $"Photo album: {linkFoto}");
+                if (album != null) messaggioWhatsappEnLines.Add("Photos will appear after upload and remain available for 7 days from upload. Share this link only with your group.");
                 messaggioWhatsappEnLines.Add("");
 
                 if (!string.Equals(shotsEn, "Unlimited", StringComparison.OrdinalIgnoreCase))
@@ -1193,7 +1197,7 @@ We look forward to seeing you! 🎯";
                     messaggioWhatsappEnLines.Add("");
                 }
 
-                messaggioWhatsappEnLines.Add("Address: Via Ceis 80, Carmagnola");
+                messaggioWhatsappEnLines.Add("Address: " + WaLinks.Field);
                 messaggioWhatsappEnLines.Add("We have a dedicated picnic area for celebrations, cake cutting and parties, at no extra cost. We only ask you to leave the area clean and take your waste away at the end of the day.");
                 messaggioWhatsappEnLines.Add("");
                 messaggioWhatsappEnLines.Add("Please arrive at least 15 minutes before your booking time.");
@@ -1206,6 +1210,7 @@ We look forward to seeing you! 🎯";
                 messaggioWhatsappEnLines.Add("Payments only in cash or Satispay, no card payments.");
                 messaggioWhatsappEnLines.Add("");
                 messaggioWhatsappEnLines.Add("We look forward to seeing you!");
+                if (anteprima) messaggioWhatsappEnLines.Add("*Full Metal Paintball Carmagnola*");
 
                 return Json(new { success = true, messaggio = messaggioEn, messaggioWhatsapp = string.Join('\n', messaggioWhatsappEnLines) });
             }
@@ -1228,7 +1233,7 @@ Ciao! Di seguito il riepilogo della tua prenotazione:<br><br>
 Potrete visualizzare in tempo reale gli iscritti qui:<br>
 🔎 <a href='{linkTesseratiPubblico}' target='_blank'>{linkTesseratiPubblico}</a><br><br>";
 
-            messaggio += $"Album foto: <a href='{linkFotoHtml}' target='_blank'>{linkFotoHtml}</a><br>Le foto compariranno dopo il caricamento e saranno disponibili per 7 giorni dal caricamento. Condividi il link solo con il tuo gruppo.<br><br>";
+            if (album != null) messaggio += $"Album foto: <a href='{linkFotoHtml}' target='_blank'>{linkFotoHtml}</a><br>Le foto compariranno dopo il caricamento e saranno disponibili per 7 giorni dal caricamento. Condividi il link solo con il tuo gruppo.<br><br>";
 
             if (colpi != "Illimitati")
                 messaggio += "Eventuali colpi extra potranno essere acquistati al campo.<br><br>";
@@ -1255,7 +1260,7 @@ Ti aspettiamo! 🎯";
                 $"Data: {partita.Data:dd/MM/yyyy}",
                 $"Orario: {partita.OraInizio.ToString(@"hh\:mm")}",
                 $"Tipologia: {(partita.Torneo ? "Torneo + " : "")}{(partita.Tipo?.Equals("kids", StringComparison.OrdinalIgnoreCase) == true ? "KIDS" : "Adulti")}",
-                $"Durata: {partita.Durata} ore",
+                anteprima ? $"Durata: {WaRules.Duration(partita.Durata, false)}" : $"Durata: {partita.Durata} ore",
                 $"Referente: {GetNomeReferente(partita)}",
                 $"Nr. Partecipanti: {partita.NumeroPartecipanti}",
                 $"Caparra: {partita.Caparra:0.00}€",
@@ -1277,14 +1282,14 @@ Ti aspettiamo! 🎯";
             }
 
             messaggioWhatsappLines.Add("");
-            messaggioWhatsappLines.Add($"Link Tesseramento: {linkTesseramento}");
+            messaggioWhatsappLines.Add(anteprima ? $"Link Tesseramento:\n{linkTesseramento}" : $"Link Tesseramento: {linkTesseramento}");
             messaggioWhatsappLines.Add(infoTesseramentoWhatsapp);
             messaggioWhatsappLines.Add("");
             messaggioWhatsappLines.Add("Potrete visualizzare in tempo reale gli iscritti qui:");
             messaggioWhatsappLines.Add(linkTesseratiPubblico);
             messaggioWhatsappLines.Add("");
-            messaggioWhatsappLines.Add($"Album foto: {linkFoto}");
-            messaggioWhatsappLines.Add("Le foto compariranno dopo il caricamento e saranno disponibili per 7 giorni dal caricamento. Condividi il link solo con il tuo gruppo.");
+            if (album != null) messaggioWhatsappLines.Add(anteprima ? $"Album foto:\n{linkFoto}" : $"Album foto: {linkFoto}");
+            if (album != null) messaggioWhatsappLines.Add("Le foto compariranno dopo il caricamento e saranno disponibili per 7 giorni dal caricamento. Condividi il link solo con il tuo gruppo.");
             messaggioWhatsappLines.Add("");
 
             if (colpi != "Illimitati")
@@ -1293,7 +1298,7 @@ Ti aspettiamo! 🎯";
                 messaggioWhatsappLines.Add("");
             }
 
-            messaggioWhatsappLines.Add("Ci trovi a: Via Ceis 80, Carmagnola");
+            messaggioWhatsappLines.Add("Ci trovi a: " + WaLinks.Field);
             messaggioWhatsappLines.Add("Disponiamo di un'area pic-nic dedicata per festeggiamenti, tagli torta e celebrazioni, senza costi aggiuntivi. Vi chiediamo solo di lasciare l'area pulita portando con voi i rifiuti a fine giornata.");
             messaggioWhatsappLines.Add("");
             messaggioWhatsappLines.Add("È richiesto l'arrivo almeno 15 minuti prima della prenotazione.");
@@ -1306,6 +1311,7 @@ Ti aspettiamo! 🎯";
             messaggioWhatsappLines.Add("Pagamenti solo contanti o Satispay, no bancomat.");
             messaggioWhatsappLines.Add("");
             messaggioWhatsappLines.Add("Ti aspettiamo!");
+            if (anteprima) messaggioWhatsappLines.Add("*Full Metal Paintball Carmagnola*");
 
             var messaggioWhatsapp = string.Join('\n', messaggioWhatsappLines);
 

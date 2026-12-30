@@ -1,0 +1,103 @@
+*{box-sizing:border-box}
+:root{--ink:#172a27;--green:#006552;--line:#d5dfda;--soft:#eff4f1;--muted:#51655f}
+body{margin:0;background:#f4f6f3;color:var(--ink);font:15px/1.45 system-ui,-apple-system,sans-serif}
+.wrap{width:min(1120px,93%);margin:auto}
+header{background:#152e29;color:#fff;padding:10px 0}
+header strong{letter-spacing:.11em;font-size:12px}
+header span{color:#bae6a7}
+header a,header button{color:white;background:transparent;border-color:#58736e}
+a,button,input,textarea,select{font:inherit;border:1px solid var(--line);border-radius:11px;color:inherit;min-height:44px;background:white;padding:10px 14px;max-width:100%;min-width:0}
+a,button{display:inline-flex;align-items:center;justify-content:center;text-decoration:none;cursor:pointer;font-weight:650;gap:6px;touch-action:manipulation}
+button:hover,a:hover{border-color:#5b9c84}
+button:disabled{opacity:.5;cursor:default}
+.primary,.primary:hover{color:white;background:var(--green);border-color:var(--green)}
+:focus-visible{outline:3px solid #e59b36;outline-offset:2px}
+.bar,.title,nav,.tools,.line,.meta{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.bar,.title,.line{justify-content:space-between}
+.title{margin:28px 0 20px}
+h1,h2,h3,p{margin:0}
+h1{font-size:clamp(23px,4vw,36px);letter-spacing:-.043em;line-height:1.2}
+h2{font-size:21px;letter-spacing:-.025em}
+h3{font-size:17px}
+small,.pill{font-weight:750;font-size:11px;letter-spacing:.09em;color:var(--green)}
+p,.hint{color:var(--muted);font-size:14px;margin:9px 0}
+#counts,#filters,.split{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
+#counts button{display:flex;justify-content:space-between;font-size:15px;padding:12px 18px}
+#counts b{font-size:26px;letter-spacing:-.04em}
+#counts [aria-pressed=true]{background:#163d34;color:white;border-color:#163d34}
+#filters{margin:16px 0 5px;grid-template-columns:1.6fr repeat(3,1fr) auto auto;align-items:end}
+label{display:grid;gap:5px;font-weight:600;font-size:13px;min-width:0}
+input,textarea,select{width:100%;font-size:16px;font-weight:400;padding:9px}
+input[type=checkbox]{width:20px;min-height:20px;accent-color:var(--green);flex:none}
+label:has(input[type=checkbox]){display:flex;align-items:center;min-height:44px;font-size:15px}
+article,.empty{background:white;border:1px solid var(--line);margin:12px 0;padding:20px;border-radius:18px;box-shadow:0 3px 8px #18352b04}
+article{display:grid;grid-template-columns:minmax(0, .92fr) minmax(0,1.3fr);gap:24px}
+article>*{min-width:0}
+.meta{gap:4px 12px;font-size:14px;margin-top:8px}
+.pill{display:inline-block;background:#e6f4ec;padding:4px 8px;border-radius:7px;letter-spacing:.02em}
+.hot,.warn,#error:not(:empty),#feedback:not(:empty){background:#fff0dc;color:#873804}
+.warn,#feedback:not(:empty),#error:not(:empty){padding:10px;border-radius:10px}
+.line{padding:10px 0;border-bottom:1px solid var(--line);flex-wrap:nowrap}
+.line>div{flex:1}
+.line p{margin:3px 0}
+.tools{margin-top:12px}
+.tools>*{flex:1 1 auto}
+.details,summary{cursor:pointer}
+dialog{padding:0 20px 20px;border:0;border-radius:20px;color:var(--ink);width:min(94vw,600px);max-width:100vw;max-height:92dvh;overscroll-behavior:contain}
+dialog::backdrop{background:#0b241e99}
+body:has(dialog[open]){overflow:hidden}
+.top{position:sticky;top:0;background:white;z-index:2;padding:14px 0;border-bottom:1px solid var(--line);margin-bottom:14px}
+.split{grid-template-columns:1fr 1fr}
+#details>label,#details>.split,details{margin-top:12px}
+textarea{resize:vertical;min-height:164px;line-height:1.4}
+pre,.box{white-space:pre-wrap;background:var(--soft);border-radius:13px;padding:14px;margin:12px 0;font:inherit}
+.timeline{border-left:3px solid #8cc4aa;padding:5px 12px;margin:15px 0}
+[hidden]{display:none!important}
+nav{justify-content:center}
+body,pre{overflow-wrap:anywhere}
+@media(max-width:850px){
+#filters{grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}
+article{display:block;padding:15px}
+.line:first-child{margin-top:10px;border-top:1px solid var(--line)}
+#counts{gap:6px;grid-template-columns:repeat(4,minmax(0,1fr))}
+#counts button{flex-direction:column-reverse;font-size:12px;padding:8px 1px;gap:0}
+#counts b{font-size:23px}
+.title{margin:18px 0 14px;gap:2px}
+.title button{font-size:13px;padding:8px}
+header strong{font-size:10px}
+header span{display:none}
+a,button{padding:9px 10px}
+.meta{font-size:13px}
+dialog{padding:0 14px max(16px,env(safe-area-inset-bottom));width:97vw}
+h2{font-size:19px}
+input[type=date],input[type=datetime-local]{appearance:none;display:block}
+}
+@media(max-width:370px){h1{font-size:20px}.tools>*{font-size:14px}}
+
+@media(max-width:520px){.split:has(#sent){grid-template-columns:85px minmax(0,1fr)}#sent{font-size:15px;padding-inline:5px}.line{flex-wrap:wrap}.line>div{min-width:125px}}
+
+/* WA1.2 · the dialog itself scrolls, never cover the editor with fixed actions */
+dialog{max-height:92dvh;scroll-padding:76px 0 24px}
+#panel{width:min(97vw,670px)}
+#decision{width:min(94vw,440px)}
+#decision::backdrop{background:#09261fcc}
+#decision p{font-size:16px}
+#details h3{margin:18px 0 8px}
+fieldset{border:1px solid var(--line);border-radius:14px;padding:8px 13px 10px;margin:14px 0;min-width:0}
+legend{font-weight:700;color:var(--green);font-size:14px;padding:0 6px}
+fieldset label+label{border-top:1px solid var(--line)}
+#body{min-height:290px;height:40dvh;margin-top:8px;scroll-margin:20px;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.55}
+#body.expanded{height:70dvh;min-height:410px}
+button.launch{width:100%;font-size:17px;min-height:52px;gap:12px}
+#go:not(:empty),.copies,#outcomes{margin:10px 0}
+#go a{width:100%;margin-top:8px}
+#feedback.success:not(:empty),#error.success:not(:empty){background:#d9f3e4;color:#095437}
+.cancelled{color:#9e1b21;background:#ffe4e4}
+.urgent,#validation:not(:empty){background:#fff1dc;color:#853600;border-left:4px solid #d86b16;padding:12px;border-radius:10px}
+.urgent input{width:26px;height:26px}
+.demo{padding:9px 13px;border:1px dashed #85a69a;background:#edf5ee;border-radius:12px}
+.operation{margin:12px 0;padding:12px;border:1px solid var(--line);border-radius:12px}
+.operation button{margin:3px}
+#selectDay{padding:8px 12px;background:white;border-radius:12px}
+@media(max-height:540px){.top{position:static}dialog{max-height:95dvh}#body{min-height:165px}}
+@media(max-width:370px){#details .split:not(.copies){grid-template-columns:1fr}.copies button{font-size:13px}}
