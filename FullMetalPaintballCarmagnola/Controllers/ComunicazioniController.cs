@@ -264,7 +264,7 @@ public sealed class ComunicazioniController(TesseramentoDbContext db,IConfigurat
         bool Played=false,bool Abbreviated=false,string[]? Close=null,string[]? Included=null,
         bool CancellationVerified=false,bool RefundVerified=false,bool Useful=false,bool Directions=false);
     sealed record Proof(int Id,string Version,string Actor,string Kind,string Lang,
-        DateTimeOffset Sent,DateTimeOffset? Due,Dictionary<string,int> Revisions,bool Money);
+        DateTimeOffset Sent,DateTimeOffset? Due,Dictionary<string,int> Revisions,bool Money,string? PaymentUrl);
     static readonly string[] Pair=["reminder","members-reminder"];
     static bool ComposeGame(string kind)=>kind is "reminder" or "members-reminder" or "soon" or "paid";
 
@@ -374,6 +374,11 @@ public sealed class ComunicazioniController(TesseramentoDbContext db,IConfigurat
                  ((cmd.Useful||cmd.Directions)&&!ComposeGame(cmd.Kind))))
                 return BadRequest("Modello disponibile solo singolarmente.");
             var revisions=models.ToDictionary(m=>m.Key,m=>m.Value.Revision);
+            string? PaymentUrl(DateTimeOffset? deadline) =>
+                money && !game.Deleted && !game.Paid && !plan.Conflict && game.Method=="Satispay"
+                && (cmd.Kind=="request" || models.ContainsKey("soon")) && deadline>now
+                    ? WaLinks.Satispay(config["WA1:SatispayShopId"],game.Amount,WaLinks.Demo(Request))
+                    : null;
             if(cmd.Op=="draft")
             {
                 if(cmd.Kind=="request")
@@ -382,10 +387,11 @@ public sealed class ComunicazioniController(TesseramentoDbContext db,IConfigurat
                     due=WaRules.Deadline(sent.Value,plan.Start!.Value);
                 }
                 else sent=now;
+                var paymentUrl=PaymentUrl(due);
                 var ticket=tickets.Protect(JsonSerializer.Serialize(new Proof(game.Id,card.Version,Actor,cmd.Kind,
-                    cmd.Lang,sent!.Value,due,revisions,money)));
+                    cmd.Lang,sent!.Value,due,revisions,money,paymentUrl)));
                 var date=game.Data;
-                return Ok(new {ticket,model,choices=models.Values.Select(m=>new{m.Kind,deferredUntil=When(DeferredUntil(m.Kind)),plain=m.Body.Trim()=="{originale}"}),
+                return Ok(new {ticket,model,paymentUrl,choices=models.Values.Select(m=>new{m.Kind,deferredUntil=When(DeferredUntil(m.Kind)),plain=m.Body.Trim()=="{originale}"}),
                     when=Input(sent.Value),deadline=money?When(due):"",
                     abbreviated=cmd.Kind=="request"&&due<sent.Value.AddHours(36),expired=due<=now,
                     data=new {referente=game.Name,date=date.ToString("dd/MM/yyyy"),time=game.Time.ToString(@"hh\:mm"),
@@ -412,6 +418,9 @@ public sealed class ComunicazioniController(TesseramentoDbContext db,IConfigurat
                 if(cmd.Op=="check"&&due<=now)return Conflict("Termine superato. Puoi registrare solo un invio già avvenuto.");
             }
             else sent=now;
+            // The original deposit request can still be recorded retrospectively.
+            if((cmd.Kind=="request" || included.Contains("soon")) && due>now &&
+                proof.PaymentUrl!=PaymentUrl(due))return Conflict(Changed);
             if(cmd.Op=="check")return Ok();
         }
         if(cmd.Op=="later"&&cmd.Kind=="soon"&&WaRules.Parse(cmd.Wake)>=plan.Due)

@@ -253,8 +253,15 @@ function message(k,d,deadline,original='',previous='',pay='',blocks=[k],extras={
     const transfer=shared.isBankTransfer({dataset:d});
     sections.push(pick(`Ti chiediamo una caparra${transfer?' tramite bonifico':' di *'+amount+'*'} entro il *${deadline}* (ora italiana).`,
       `Please pay a deposit${transfer?' by bank transfer':' of *'+amount+'*'} by *${deadline}* (Italian time).`));
-    sections.push(transfer?bank():pick('Satispay a distanza','Satispay remote payment')+
-      (pay?'\n'+pay:pick(' · ti invieremo una richiesta separata.',' · we will send a separate request.')));
+    if(transfer)sections.push(bank());
+  }
+  if((k==='request'||has('soon'))&&d.paymentMethod==='Satispay'&&!d.paid){
+    if(pay)sections.push(pick(
+      '📲 *Pagamento tramite Satispay*\n\nPuoi versare la caparra da questo link:\n',
+      '📲 *Pay with Satispay*\n\nYou can pay the deposit using this link:\n')+pay+
+      pick('\n\nDopo il pagamento, avvisaci qui in chat.','\n\nOnce you’ve paid, please let us know here in the chat.'));
+    else sections.push(pick('Ti invieremo una richiesta Satispay a distanza separata.',
+      'We’ll send you a separate Satispay payment request.'));
   }
   if(k==='bank-transfer')sections.push(bank());
   if(k==='weather')sections.push(pick('Stiamo valutando le condizioni meteo. Aspettate un nostro aggiornamento prima di partire per il campo.',
@@ -341,7 +348,6 @@ async function compose(g,k){
     <div class="split"><label>Lingua<select id="lang"><option>ITA</option><option>ENG</option></select></label>
     ${k==='request'?'<label>Invio · Roma<input id="sent" type="datetime-local"></label>':''}</div>
     ${k==='request'?'<p>Richiesta già partita? Usa l’ora reale e verifica il termine prima di registrarla.</p>':''}
-    ${g.method==='Satispay'&&k==='request'?'<label>Link Satispay a distanza (facoltativo)<input id="pay" type="url" autocomplete="off" placeholder="Richiesta separata"></label>':''}
     ${review?'<label><input id="played" type="checkbox"> Confermo che la partita si è svolta</label>':''}
     ${cancel?`<label class="warn"><input id="cancelOK" type="checkbox"> Ho verificato la causale (${names[k]}), l’annullamento e ${g.paid?'il versamento di '+esc(g.amount):'l’assenza di versamenti'}.</label>`:''}
     ${refundCheck?`<label class="warn"><input id="refundOK" type="checkbox"> ${esc(refundCheck)} Ho verificato la registrazione e la causale. Uso un testo neutro senza dichiarare o promettere rimborsi.</label>`:''}
@@ -356,7 +362,7 @@ async function compose(g,k){
   const restore=()=>controls.forEach((c,i)=>{
     if(c.type==='checkbox')c.checked=accepted[i];else c.value=accepted[i];
   });
-  let draft,edited=false,accepted=snapshot(),valid=false,failed=false,official='',sourceText='',previous='',pay='';
+  let draft,edited=false,accepted=snapshot(),valid=false,failed=false,official='',sourceText='',previous='',includeLink=true;
   let chosen=new Set([k]),extras={useful:false,directions:false};
   const active=()=>[...chosen], leaveOpen=new Set();
   const outcomes=()=>active().filter(key=>!leaveOpen.has(key));
@@ -367,6 +373,12 @@ async function compose(g,k){
     if(draft.abbreviated&&!$('#short')?.checked)return 'Conferma il termine abbreviato per continuare.';
     const text=$('#body').value.trim();
     if((!text&&k!=='chat')||/[{}]/.test(text))return 'Completa il testo e rimuovi i segnaposto.';
+    if(draft.data.paymentMethod==='Satispay'&&(game||k==='request'||k==='late')){
+      const expected=includeLink&&(k==='request'||chosen.has('soon'))?draft.paymentUrl:null;
+      const urls=text.match(/https?:\/\/(?:www\.satispay\.com|demo\.invalid)\/app\/pay\/shops\/\S*/gi)||[];
+      if(expected?urls.length!==1||urls[0]!==expected:urls.length)
+        return 'Controlla il link Satispay. Usa solo quello proposto per questa caparra, una volta.';
+    }
     if((protectedKinds.has(k)||game&&draft.model.body.includes('{originale}')||chosen.size>1)&&!text.includes(official))
       return 'Mantieni il contenuto selezionato. Puoi personalizzare il saluto e la chiusura.';
     return '';
@@ -379,7 +391,8 @@ async function compose(g,k){
         (button.dataset.action==='sent'&&empty);
     if($('#validation'))$('#validation').textContent=error||(empty?'Seleziona almeno un’attività da chiudere per registrare l’invio.':'');
   }
-  function build(result,raw,old,link,blocks,more){
+  function build(result,raw,old,blocks,more,withLink=includeLink){
+    const link=withLink?result.paymentUrl:null;
     const capture={};
     const original=message(k,result.data,result.deadline,raw,old,link,blocks,more,capture);
     const text=render(result.model,result.data,result.deadline,original);
@@ -390,6 +403,15 @@ async function compose(g,k){
   function fill(built){
     official=built.fixed;edited=false;
     const body=$('#body');body.value=built.text;
+    const payment=$('#payment');
+    payment.hidden=!(draft.data.paymentMethod==='Satispay'&&!draft.expired&&(k==='request'||chosen.has('soon')));
+    payment.innerHTML=payment.hidden?'':draft.paymentUrl?
+      `<legend>Satispay · ${esc(g.amount)}</legend>
+       ${toggle('payment','Includi il link di pagamento',includeLink)}
+       ${includeLink?`<label>Link Satispay a distanza<input id="pay" type="url" readonly value="${esc(draft.paymentUrl)}"></label>
+       <small>Il termine comunicato non disattiva il link. Verifica sempre l’incasso manualmente.</small>`:
+       '<small>Richiesta separata. Il link è escluso da questa bozza.</small>'}`:
+      '<p class="warn">Link non disponibile. Verifica importo e configurazione del punto vendita. Usa una richiesta separata.</p>';
     showOutcomes ||= chosen.size>1;
     $('#outcomes').innerHTML=!showOutcomes?'':`<fieldset><legend>Attività da chiudere</legend>
       ${active().map(key=>`<label><input type="checkbox" name="close" value="${key}" ${leaveOpen.has(key)?'':'checked'}> ${names[key]}</label>`).join('')}</fieldset>`;
@@ -405,9 +427,13 @@ async function compose(g,k){
       input.checked=!on;return;
     }
     const selected=new Set(chosen),more={...extras};
-    if(Object.hasOwn(more,key))more[key]=on;else if(on)selected.add(key);else selected.delete(key);
+    const withLink=key==='payment'?on:includeLink;
+    if(key!=='payment'){
+      if(Object.hasOwn(more,key))more[key]=on;else if(on)selected.add(key);else selected.delete(key);
+    }
     try{
-      const built=build(draft,sourceText,previous,pay,[...selected],more);
+      const built=build(draft,sourceText,previous,[...selected],more,withLink);
+      includeLink=withLink;
       chosen=selected;extras=more;fill(built);
     }catch(error){input.checked=!on;valid=false;failed=true;gate();$('#retry').hidden=false;throw error}
   }
@@ -420,7 +446,7 @@ async function compose(g,k){
     valid=false;gate();
     const next={...command(g,k,'draft'),lang,played:!!$('#played')?.checked,
       cancellationVerified:!!$('#cancelOK')?.checked,refundVerified:!!$('#refundOK')?.checked,sent:$('#sent')?.value||null};
-    const old=$('#old')?.value.trim(),link=$('#pay')?.value.trim();
+    const old=$('#old')?.value.trim();
     if(!draft&&(review&&!next.played||cancel&&!next.cancellationVerified||refundCheck&&!next.refundVerified||change&&!old))return;
     const oldText=$('#body');
     if(oldText)oldText.readOnly=true;
@@ -429,7 +455,6 @@ async function compose(g,k){
     let built,options,plain;
     try{
       if(k==='request'&&draft&&!next.sent)throw Error('Indica l’ora effettiva di invio.');
-      if(link&&!/^https:\/\/[a-z0-9.-]+(?:\/[^\s]*)?$/i.test(link))throw Error('Usa un link HTTPS valido, senza credenziali.');
       const result=await api('Act',next);
       const raw=k==='summary'?await source(k,g.id,next.lang):'';
       if(!alive())return;
@@ -441,9 +466,9 @@ async function compose(g,k){
         if(draft?chosen.has(kind):suggested&&!deferredUntil)selected.add(kind);
       }
       const more=plain?extras:{useful:false,directions:false};
-      built=build(result,raw,old,link,[...selected],more);
+      built=build(result,raw,old,[...selected],more);
       Object.assign(cmd,next,{ticket:result.ticket});
-      draft=result;chosen=selected;sourceText=raw;pay=link;previous=old;extras=more;
+      draft=result;chosen=selected;sourceText=raw;previous=old;extras=more;
       if($('#sent'))$('#sent').value=result.when;
       accepted=snapshot();valid=true;failed=false;$('#retry').hidden=true;
     }catch(error){
@@ -464,6 +489,7 @@ ${draft.abbreviated?'Abbreviato all’inizio della partita.':'Massimo 36 ore con
         ${game&&plain?toggle('useful','Informazioni utili',extras.useful)+toggle('directions','Indicazioni stradali',extras.directions):''}
         </fieldset>`:''}
       ${k==='photos'&&g.requested?'<p>Recensione già richiesta. La bozza contiene solo le foto.</p>':''}
+      <fieldset id="payment" hidden></fieldset>
       <div class="bar"><label for="body">Anteprima · Modifica testo</label>${btn('expand','Espandi')}</div>
       <textarea id="body" autocomplete="off" rows="12"></textarea>
       <p id="length"></p><p id="validation" role="alert"></p>
