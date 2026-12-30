@@ -5,9 +5,9 @@
 @using Microsoft.AspNetCore.Identity
 @using Microsoft.EntityFrameworkCore
 @inject UserManager<ApplicationUser> LayoutUserManager
-@inject TesseramentoDbContext LayoutDb
+@using Full_Metal_Paintball_Carmagnola.Authorization
 
-@inject Microsoft.Extensions.Configuration.IConfiguration WaConfig
+
 <html lang="it">
 
 <head>
@@ -62,17 +62,7 @@
 			if (layoutUser != null)
 			{
 				var layoutRoles = await LayoutUserManager.GetRolesAsync(layoutUser);
-				var layoutRole = layoutRoles.FirstOrDefault() ?? "Nessuno";
-
-				navFeatures = layoutRoles.Contains("Admin")
-					? Features.AllFeatures.ToList()
-					: await LayoutDb.RolePermissions
-						.Where(p => p.RoleName == layoutRole && p.IsAllowed)
-						.Select(p => p.FeatureName)
-						.ToListAsync();
-
-				if (layoutRoles.Contains("Staff") && !navFeatures.Contains("Torneo"))
-					navFeatures.Add("Torneo");
+				navFeatures = await FeatureAccess.SectionsAsync(Context, layoutRoles);
 
 				var layoutFeatureOrder = new List<string>();
 				if (!string.IsNullOrWhiteSpace(layoutUser.DashboardFeatureOrder))
@@ -105,16 +95,7 @@
 					}
 				}
 
-				var availableNavFeatures = navFeatures.ToHashSet(StringComparer.OrdinalIgnoreCase);
-				var orderedNavFeatures = layoutFeatureOrder
-					.Where(feature => availableNavFeatures.Contains(feature))
-					.Distinct(StringComparer.OrdinalIgnoreCase)
-					.ToList();
-
-				orderedNavFeatures.AddRange(navFeatures.Where(feature =>
-					!orderedNavFeatures.Contains(feature, StringComparer.OrdinalIgnoreCase)));
-
-				navFeatures = orderedNavFeatures
+				navFeatures = FeatureAccess.Order(navFeatures, layoutFeatureOrder)
 					.Where(feature => !layoutHiddenFeatures.Contains(feature.Trim()))
 					.ToList();
 			}
@@ -123,6 +104,7 @@
 			{
 				["Tesserati"] = ("bi-people", Url.Action("ListaTesseramenti", "Tesseramento") ?? "#", new[] { "Tesseramento" }, Array.Empty<string>()),
 				["Prenotazioni"] = ("bi-calendar-check", Url.Action("Index", "Partite") ?? "#", new[] { "Partite" }, new[] { "Index", "Crea", "Modifica", "Dettagli" }),
+				[Features.Centro] = ("bi-chat-dots", Url.Action("Index", "Comunicazioni") ?? "#", new[] { "Comunicazioni" }, Array.Empty<string>()),
 				["Torneo"] = ("bi-trophy-fill", Url.Action("Index", "Torneo") ?? "#", new[] { "Torneo", "FotoTorneo" }, Array.Empty<string>()),
 				["Caparre"] = ("bi-wallet2", Url.Action("Caparre", "Partite") ?? "#", new[] { "Partite" }, new[] { "Caparre" }),
 				["Presenze Staff"] = ("bi-people-fill", Url.Action("Index", "PresenzeStaff") ?? "#", new[] { "PresenzeStaff" }, Array.Empty<string>()),
@@ -338,11 +320,7 @@
 										<i class="bi bi-house-door"></i>
 										<span>Dashboard</span>
 									</a>
-									@if (WaConfig["WA1:Enabled"]?.Equals("true", StringComparison.OrdinalIgnoreCase) == true && navFeatures.Contains("Prenotazioni"))
-                                    {
-                                        <a class="fmp-radial-item" asp-controller="Comunicazioni" asp-action="Index"><i class="bi bi-chat-dots"></i><span>Comunicazioni</span></a>
-                                    }
-                                    @foreach (var feature in navFeatures.Where(navLinks.ContainsKey))
+									@foreach (var feature in navFeatures.Where(navLinks.ContainsKey))
 									{
 										var link = navLinks[feature];
 										var isFeatureActive = link.Controllers.Contains(currentController ?? string.Empty, StringComparer.OrdinalIgnoreCase)

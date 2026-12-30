@@ -2,11 +2,14 @@
 {
     public static class Features
     {
+        public const string Centro = "Centro comunicazioni";
+
         public static readonly string[] AllFeatures = new[]
         {
             "Tesserati",
             "Buoni regalo",
             "Prenotazioni",
+            Centro,
             "Torneo",
             "Caparre",
             "Presenze Staff",

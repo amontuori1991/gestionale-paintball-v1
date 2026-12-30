@@ -4,8 +4,8 @@
     ViewData["Title"] = "Modifica Partita";
     bool IsDurationSelected(double expected) => Math.Abs(Model.Durata - expected) < 0.01;
 }
-@inject Microsoft.Extensions.Configuration.IConfiguration WaConfig
-@if (WaConfig["WA1:Enabled"]?.Equals("true", StringComparison.OrdinalIgnoreCase) == true)
+@using Full_Metal_Paintball_Carmagnola.Authorization
+@if (await FeatureAccess.CanOpenCenterAsync(Context))
 {
     <a class="btn btn-outline-success mb-2" asp-controller="Comunicazioni" asp-action="Index" asp-route-id="@Model.Id">Centro comunicazioni</a>
 }

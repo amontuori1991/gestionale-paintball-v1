@@ -27,7 +27,7 @@ namespace Full_Metal_Paintball_Carmagnola.Authorization
         protected override async Task HandleRequirementAsync(AuthorizationHandlerContext context, FeatureRequirement requirement)
         {
             var user = _httpContextAccessor.HttpContext?.User;
-            if (user == null || !user.Identity.IsAuthenticated)
+            if (user?.Identity?.IsAuthenticated != true)
             {
                 context.Fail();
                 return;
@@ -48,7 +48,10 @@ namespace Full_Metal_Paintball_Carmagnola.Authorization
 
             var roleName = roleClaim.Value;
 
-            var permesso = await _dbContext.RolePermissions
+            var permesso = requirement.FeatureName == "Prenotazioni"
+                ? (await FeatureAccess.PermissionsAsync(_httpContextAccessor.HttpContext!, roleName))
+                    .FirstOrDefault(p => p.FeatureName == requirement.FeatureName)
+                : await _dbContext.RolePermissions
                 .FirstOrDefaultAsync(p => p.RoleName == roleName && p.FeatureName == requirement.FeatureName);
 
             if (permesso != null && permesso.IsAllowed)

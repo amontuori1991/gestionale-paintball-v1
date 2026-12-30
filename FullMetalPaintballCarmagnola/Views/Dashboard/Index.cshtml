@@ -1,4 +1,5 @@
-﻿@{
+﻿@using Full_Metal_Paintball_Carmagnola.Helpers
+@{
     ViewData["Title"] = "Dashboard";
     var permessiVisibili = (ViewBag.PermessiVisibili as List<string>) ?? new List<string>();
     var dashboardFeaturesVisibili = (ViewBag.DashboardFeaturesVisibili as List<string>) ?? permessiVisibili;
@@ -11,6 +12,7 @@
         ["Crea Volantini"] = ("btn-outline-warning", "bi-file-earmark-richtext", Url.Action("Index", "Volantini") ?? "#"),
         ["Tesserati"] = ("btn-outline-primary", "bi-people", Url.Action("ListaTesseramenti", "Tesseramento") ?? "#"),
         ["Prenotazioni"] = ("btn-outline-success", "bi-calendar-check", Url.Action("Index", "Partite") ?? "#"),
+        [Features.Centro] = ("btn-outline-success", "bi-chat-dots", Url.Action("Index", "Comunicazioni") ?? "#"),
         ["Torneo"] = ("btn-outline-warning", "bi-trophy-fill", Url.Action("Index", "Torneo") ?? "#"),
         ["Caparre"] = ("btn-outline-warning", "bi-wallet2", Url.Action("Caparre", "Partite") ?? "#"),
         ["Presenze Staff"] = ("btn-outline-info", "bi-people-fill", Url.Action("Index", "PresenzeStaff") ?? "#"),
@@ -491,6 +493,12 @@
         font-size: 2.7rem;
     }
 
+    .dashboard-btns .btn-container .btn.center-tile {
+        padding-inline: 5px;
+        font-size: 1.06rem;
+        line-height: 1.2;
+    }
+
     .dashboard-btns .btn-container::after {
         left: 18%;
         width: 64%;
@@ -621,6 +629,7 @@
             <summary>Personalizza pulsanti dashboard</summary>
             <form asp-action="SalvaPreferenzeDashboard" asp-controller="Dashboard" method="post" class="preferences-body">
                 @Html.AntiForgeryToken()
+                <p class="small text-muted">Mostra o nascondi i pulsanti nella dashboard e nel menu. I permessi del ruolo restano invariati.</p>
                 <div class="feature-options">
                     @foreach (var feature in permessiVisibili.Where(f => f != "Community Telegram" || User.IsInRole("Admin")))
                     {
@@ -658,8 +667,18 @@
         {
             var button = dashboardButtons[feature];
             <div class="btn-container">
-                <a class="btn @button.ButtonClass" href="@button.Url">
-                    <i class="bi @button.Icon"></i>
+                <a class="btn @button.ButtonClass @(feature == Features.Centro ? "center-tile" : "")" href="@button.Url">
+                    @if (feature == Features.Centro)
+                    {
+                        <svg aria-hidden="true" width="2.4em" height="2.4em" viewBox="0 0 24 24" fill="currentColor">
+                            <path fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" d="M5 18a9 9 0 1 1 4 2L3 22z"/>
+                            <circle cx="8" cy="11.5" r="1.2"/><circle cx="12" cy="11.5" r="1.2"/><circle cx="16" cy="11.5" r="1.2"/>
+                        </svg>
+                    }
+                    else
+                    {
+                        <i class="bi @button.Icon"></i>
+                    }
                     @feature
                 </a>
             </div>

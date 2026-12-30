@@ -1,10 +1,11 @@
-@inject Microsoft.Extensions.Configuration.IConfiguration WaConfig
+@using Full_Metal_Paintball_Carmagnola.Authorization
 ﻿@using System.Globalization
 @using Full_Metal_Paintball_Carmagnola.Models
 @using Full_Metal_Paintball_Carmagnola.Helpers
 @model IEnumerable<Full_Metal_Paintball_Carmagnola.Models.Partita>
 
 @{
+    var canOpenCenter = await FeatureAccess.CanOpenCenterAsync(Context);
     var staffDefault = ViewBag.StaffList as List<string> ?? new List<string>();
     var staffDisponibiliPerData = ViewBag.StaffDisponibiliPerData as Dictionary<DateTime, List<string>>;
     var staffStatiPerData = ViewBag.StaffStatiPerData as Dictionary<DateTime, Dictionary<string, bool?>>;
@@ -201,7 +202,7 @@
                             var whatsappUrl = WhatsappUrl(partita);
                             var whatsappNumber = WhatsappNumber(partita);
                         }
-                        @if (WaConfig["WA1:Enabled"]?.Equals("true", StringComparison.OrdinalIgnoreCase) == true)
+                        @if (canOpenCenter)
                         {
                             <a class="btn btn-sm btn-outline-success" asp-controller="Comunicazioni" asp-action="Index" asp-route-id="@partita.Id">Comunicazioni</a>
                         }
@@ -404,7 +405,7 @@
                 var whatsappMobileUrl = WhatsappUrl(partita);
                 var whatsappMobileNumber = WhatsappNumber(partita);
             }
-            @if (WaConfig["WA1:Enabled"]?.Equals("true", StringComparison.OrdinalIgnoreCase) == true)
+            @if (canOpenCenter)
             {
                 <a class="btn btn-sm btn-outline-success" asp-controller="Comunicazioni" asp-action="Index" asp-route-id="@partita.Id">Comunicazioni</a>
             }

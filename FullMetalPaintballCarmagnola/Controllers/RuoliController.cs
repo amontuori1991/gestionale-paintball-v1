@@ -96,11 +96,12 @@ public class RuoliController : Controller
         return RedirectToAction(nameof(GestionePermessi));
     }
 
-    [HttpPost]
+    [HttpPost, ValidateAntiForgeryToken]
     public async Task<IActionResult> SalvaPermessi()
     {
         var ruoli = new[] { "Admin", "Staff" };
         var features = Features.AllFeatures;
+        var permissions = await _dbContext.RolePermissions.Where(p => ruoli.Contains(p.RoleName)).ToListAsync();
 
         foreach (var ruolo in ruoli)
         {
@@ -116,18 +117,17 @@ public class RuoliController : Controller
                 if (valore == "consenti") isAllowed = true;
                 else if (valore == "nega") isAllowed = false;
 
-                var esistente = await _dbContext.RolePermissions
-                    .FirstOrDefaultAsync(p => p.RoleName == ruolo && p.FeatureName == feature);
+                if (isAllowed == null && (feature != Features.Centro || valore != "eredita"))
+                    return BadRequest();
+
+                var esistente = permissions.FirstOrDefault(p => p.RoleName == ruolo && p.FeatureName == feature);
 
                 if (esistente != null)
                 {
                     if (isAllowed == null)
                         _dbContext.RolePermissions.Remove(esistente);
-                    else
-                    {
+                    else if (esistente.IsAllowed != isAllowed.Value)
                         esistente.IsAllowed = isAllowed.Value;
-                        _dbContext.RolePermissions.Update(esistente);
-                    }
                 }
                 else if (isAllowed != null)
                 {

@@ -1,3 +1,4 @@
+using Full_Metal_Paintball_Carmagnola.Authorization;
 using System.Data;
 using System.Security.Claims;
 using System.Text.Json;
@@ -29,6 +30,7 @@ public sealed class ComunicazioniController(TesseramentoDbContext db,IConfigurat
     {
         Response.Headers["Referrer-Policy"]="no-referrer";
         if(!config.GetValue<bool>("WA1:Enabled")||string.IsNullOrEmpty(Actor)){context.Result=NotFound();return;}
+        if(!await FeatureAccess.CanOpenCenterAsync(HttpContext)){context.Result=Forbid();return;}
         if(!ModelState.IsValid){context.Result=BadRequest("Controlla i valori inseriti.");return;}
         money=(await auth.AuthorizeAsync(User,"Caparre")).Succeeded;
         var result=await next();

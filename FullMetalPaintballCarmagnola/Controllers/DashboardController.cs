@@ -1,4 +1,4 @@
-﻿using Full_Metal_Paintball_Carmagnola.Helpers;
+﻿using Full_Metal_Paintball_Carmagnola.Authorization;
 using Full_Metal_Paintball_Carmagnola.Models;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Identity;
@@ -10,12 +10,10 @@ using System.Text.Json;
 public class DashboardController : Controller
 {
     private readonly UserManager<ApplicationUser> _userManager;
-    private readonly TesseramentoDbContext _db;
 
-    public DashboardController(UserManager<ApplicationUser> userManager, TesseramentoDbContext db)
+    public DashboardController(UserManager<ApplicationUser> userManager)
     {
         _userManager = userManager;
-        _db = db;
     }
 
     public async Task<IActionResult> Index()
@@ -30,29 +28,8 @@ public class DashboardController : Controller
 
         // Recupera il ruolo dell'utente
         var ruoli = await _userManager.GetRolesAsync(user);
-        var ruolo = ruoli.FirstOrDefault() ?? "Nessuno";
-
-        List<string> permessiVisibili;
-
-        // Admin può vedere tutto
-        if (ruoli.Contains("Admin"))
-        {
-            permessiVisibili = Features.AllFeatures.Concat(AdminFeatures).Distinct().ToList();
-        }
-
-        else
-        {
-            // Recupera solo i permessi consentiti
-            permessiVisibili = await _db.RolePermissions
-                .Where(p => p.RoleName == ruolo && p.IsAllowed && !AdminFeatures.Contains(p.FeatureName))
-                .Select(p => p.FeatureName)
-                .ToListAsync();
-        }
-
-        if (ruoli.Contains("Staff") && !permessiVisibili.Contains("Torneo"))
-            permessiVisibili.Add("Torneo");
-
-        var orderedFeatures = ApplyDashboardOrder(permessiVisibili, ParseFeatureList(user.DashboardFeatureOrder));
+        var permessiVisibili = await FeatureAccess.SectionsAsync(HttpContext, ruoli, AdminFeatures);
+        var orderedFeatures = FeatureAccess.Order(permessiVisibili, ParseFeatureList(user.DashboardFeatureOrder));
         var hiddenFeatures = ParseFeatureSet(user.DashboardHiddenFeatures);
         var visibleDashboardFeatures = orderedFeatures
             .Where(feature => !hiddenFeatures.Contains(feature))
@@ -73,33 +50,19 @@ public class DashboardController : Controller
             return Challenge();
 
         var ruoli = await _userManager.GetRolesAsync(user);
-        var ruolo = ruoli.FirstOrDefault() ?? "Nessuno";
+        var permessiVisibili = await FeatureAccess.SectionsAsync(HttpContext, ruoli, AdminFeatures);
+        // A stale form cannot change a newly granted or currently unavailable section.
+        var editable = permessiVisibili.Intersect(featureOrder ?? []).ToList();
+        var orderedFeatures = FeatureAccess.Order(editable, featureOrder ?? []);
+        var selected = (visibleFeatures ?? []).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var hiddenFeatures = ParseFeatureSet(user.DashboardHiddenFeatures);
+        hiddenFeatures.ExceptWith(editable);
+        hiddenFeatures.UnionWith(editable.Where(f => !selected.Contains(f)));
 
-        List<string> permessiVisibili;
-        if (ruoli.Contains("Admin"))
-        {
-            permessiVisibili = Features.AllFeatures.Concat(AdminFeatures).Distinct().ToList();
-        }
-        else
-        {
-            permessiVisibili = await _db.RolePermissions
-                .Where(p => p.RoleName == ruolo && p.IsAllowed && !AdminFeatures.Contains(p.FeatureName))
-                .Select(p => p.FeatureName)
-                .ToListAsync();
-        }
-
-        if (ruoli.Contains("Staff") && !permessiVisibili.Contains("Torneo"))
-            permessiVisibili.Add("Torneo");
-
-        var orderedFeatures = ApplyDashboardOrder(permessiVisibili, featureOrder ?? new List<string>());
-
-        var selectedFeatures = (visibleFeatures ?? new List<string>())
-            .Where(feature => permessiVisibili.Contains(feature))
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
-
-        var hiddenFeatures = orderedFeatures
-            .Where(feature => !selectedFeatures.Contains(feature))
-            .ToList();
+        var previous = ParseFeatureList(user.DashboardFeatureOrder);
+        for (int i = 0; i < previous.Count; i++)
+            if (!orderedFeatures.Contains(previous[i], StringComparer.OrdinalIgnoreCase))
+                orderedFeatures.Insert(Math.Min(i, orderedFeatures.Count), previous[i]);
 
         user.DashboardHiddenFeatures = JsonSerializer.Serialize(hiddenFeatures);
         user.DashboardFeatureOrder = JsonSerializer.Serialize(orderedFeatures);
@@ -133,19 +96,5 @@ public class DashboardController : Controller
         {
             return new List<string>();
         }
-    }
-
-    private static List<string> ApplyDashboardOrder(List<string> allowedFeatures, List<string> requestedOrder)
-    {
-        var allowedSet = allowedFeatures.ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var orderedFeatures = requestedOrder
-            .Where(feature => allowedSet.Contains(feature))
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToList();
-
-        orderedFeatures.AddRange(allowedFeatures.Where(feature =>
-            !orderedFeatures.Contains(feature, StringComparer.OrdinalIgnoreCase)));
-
-        return orderedFeatures;
     }
 }

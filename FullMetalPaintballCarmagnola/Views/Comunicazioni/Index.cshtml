@@ -13,7 +13,8 @@
 </head>
 <body data-demo="@ViewData["Demo"]" data-game="@ViewData["Game"]" data-money="@ViewData["Money"]" data-media="@ViewData["Media"]">
 <header><div class="wrap bar">
-    <a href="/Partite" class="back">‹ Partite</a><strong>FULL METAL <span>PAINTBALL</span></strong>
+    <a href="/Dashboard" class="back">‹ Dashboard</a>
+    <a href="/Partite" class="back">‹ Partite</a>
     @if(User.IsInRole("Admin")){<button id="models">Modelli</button>}
 </div></header>
 <main class="wrap">

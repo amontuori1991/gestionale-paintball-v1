@@ -1,4 +1,4 @@
-@inject Microsoft.Extensions.Configuration.IConfiguration WaConfig
+@using Full_Metal_Paintball_Carmagnola.Authorization
 ﻿@using Full_Metal_Paintball_Carmagnola.Models
 
 @using System.Globalization
@@ -320,7 +320,7 @@
             <h1 class="large-title m-0">Gestione Partite</h1>
 
             <div class="partite-actions">
-@if (WaConfig["WA1:Enabled"]?.Equals("true", StringComparison.OrdinalIgnoreCase) == true)
+@if (await FeatureAccess.CanOpenCenterAsync(Context))
 {
     <a class="btn btn-outline-success mb-2" asp-controller="Comunicazioni" asp-action="Index">Centro comunicazioni</a>
 }

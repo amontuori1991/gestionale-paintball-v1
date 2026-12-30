@@ -55,7 +55,21 @@
                     @foreach (var feature in tutteLeFeature)
                     {
                         <tr>
-                            <td data-label="Funzionalità">@feature</td>
+                            <td data-label="Funzionalità">
+                                @feature
+                                @if (feature == Full_Metal_Paintball_Carmagnola.Helpers.Features.Centro)
+                                {
+                                    <small class="d-block mt-1">Richiede Prenotazioni anche con Consenti. Nega blocca solo il Centro.</small>
+                                    @foreach (var role in new[] { "Admin", "Staff" })
+                                    {
+                                        var inherited = !Model.Permessi.Any(p => p.RoleName == role && p.FeatureName == feature && p.IsAllowed.HasValue);
+                                        <label class="d-block my-1">
+                                            <input type="radio" name="permessi[@feature]_@role" value="eredita" checked="@inherited" />
+                                            @role · Eredita da Prenotazioni
+                                        </label>
+                                    }
+                                }
+                            </td>
                             @{
                                 var consentiAdmin = Model.Permessi.FirstOrDefault(x => x.RoleName == "Admin" && x.FeatureName == feature);
                                 var consentiStaff = Model.Permessi.FirstOrDefault(x => x.RoleName == "Staff" && x.FeatureName == feature);
